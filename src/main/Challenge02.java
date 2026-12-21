@@ -53,15 +53,15 @@ import org.testng.annotations.Test;
 /**
  * Challenge 02: RPA Challenge OCR (https://rpachallengeocr.azurewebsites.net/)
  *
- * Optimasi Kecepatan Maksimal & Akurasi 100%:
- * - Pre-warm HttpClient (DNS + TLS) & persistent WinRT Windows OCR daemon di @BeforeTest
- *   SEBELUM tombol START diklik (menghilangkan cold-start ~2.5 detik dari hitungan timer!).
- * - Ekstraksi seluruh baris lintas halaman (1..N) dalam 1 panggilan JS via API DataTables
- *   sekaligus lompat ke halaman terakhir agar #submit langsung visible.
- * - Filter awal Due Date <= LocalDate.now() sehingga hanya invoice jatuh tempo yang diunduh & di-OCR.
- * - Download paralel via HttpClient + ROI Crop spesifik per template (Template 1: 816x1056,
- *   Template 2: 793x1122) + validasi silang Subtotal + Tax == Total, dengan fallback otomatis
- *   ke full-image OCR agar akurasi terjaga 100%.
+ * Maximum Speed & 100% Accuracy Optimizations:
+ * - Pre-warms HttpClient (DNS + TLS) and a persistent WinRT Windows OCR daemon in @BeforeTest
+ *   BEFORE clicking START (eliminates ~2.5s cold-start overhead from the challenge timer).
+ * - Extracts all rows across all pages in 1 JS call via the jQuery DataTables API
+ *   and jumps directly to the last page so #submit becomes visible immediately.
+ * - Filters early (Due Date <= LocalDate.now()) so only due invoices are downloaded and OCR'd.
+ * - Downloads invoices in parallel via HttpClient, composites template-specific ROI strips
+ *   (Template 1: 816x1056, Template 2: 793x1122), cross-validates Subtotal + Tax == Total,
+ *   and automatically falls back to full-image OCR to guarantee 100% accuracy.
  */
 public class Challenge02 {
 
@@ -97,13 +97,13 @@ public class Challenge02 {
 				.followRedirects(HttpClient.Redirect.NORMAL)
 				.build();
 
-		// Pre-warm paralel: mulai persistent WinRT OCR daemon + warm-up koneksi HTTP + buka Chrome
+		// Parallel pre-warm: start persistent WinRT OCR daemon + HTTP connection warmup + launch Chrome
 		ExecutorService initPool = Executors.newFixedThreadPool(2);
 		Future<PersistentWinOcrDaemon> ocrFuture = initPool.submit(() -> {
 			try {
 				return new PersistentWinOcrDaemon(tmpDir);
 			} catch (Exception e) {
-				System.out.println("[Challenge02-Java] Persistent Windows OCR tidak tersedia (" + e.getMessage() + "), akan fallback ke Tesseract CLI.");
+				System.out.println("[Challenge02-Java] Persistent Windows OCR unavailable (" + e.getMessage() + "), falling back to Tesseract CLI.");
 				return null;
 			}
 		});
@@ -130,7 +130,7 @@ public class Challenge02 {
 		driver.get(TARGET_URL);
 		wait.until(ExpectedConditions.elementToBeClickable(By.id("start")));
 
-		// Pastikan pre-warm OCR daemon & HTTP selesai sebelum START diklik
+		// Ensure OCR daemon and HTTP warmup complete before clicking START
 		ocrDaemon = ocrFuture.get();
 		httpWarmFuture.get();
 		initPool.shutdownNow();
@@ -145,35 +145,35 @@ public class Challenge02 {
 
 	@Test(dataProvider = "ocrConfig")
 	public void solveOcrChallenge(String baseUrl, String outputCsvPath) throws Exception {
-		// 1. Klik START untuk memulai timer dan seed data challenge sesungguhnya
+		// 1. Click START to begin the timer and seed the real challenge dataset
 		WebElement startBtn = wait.until(ExpectedConditions.elementToBeClickable(By.id("start")));
 		startBtn.click();
 
-		// Tunggu AJAX /seed selesai: input#hash terisi & baris tabel siap
+		// Wait for /seed AJAX to populate input#hash and render table rows
 		wait.until(d -> Boolean.TRUE.equals(js.executeScript(
 			"const h = document.getElementById('hash');" +
 			"const rows = document.querySelectorAll('#tableSandbox tbody tr');" +
 			"return !!(h && h.value && h.value.trim().length > 0 && rows.length > 0);"
 		)));
 
-		// 2. Ekstraksi instan seluruh halaman DataTables dalam 1 panggilan + filter awal Due Date <= hari ini
+		// 2. Single-call DataTables extraction across all pages + early filter (Due Date <= today)
 		LocalDate today = LocalDate.now();
 		List<InvoiceRow> dueRows = collectDueInvoiceRowsInstant(today);
-		System.out.println("[Challenge02-Java] Total invoice jatuh tempo (Due Date <= "
+		System.out.println("[Challenge02-Java] Due invoices (Due Date <= "
 				+ today.format(TABLE_AND_CSV_DATE_FMT) + "): " + dueRows.size());
-		Assert.assertFalse(dueRows.isEmpty(), "Tidak ditemukan invoice yang jatuh tempo (Due Date <= hari ini).");
+		Assert.assertFalse(dueRows.isEmpty(), "No due invoices found (Due Date <= today).");
 
-		// 3. Download paralel + ROI crop & upscale 2x per template (deteksi instan berdasarkan dimensi gambar)
+		// 3. Parallel download + composite ROI strip (2x grayscale) per template
 		List<PreparedInvoice> prepared = downloadAndPrepareRoiCrops(dueRows);
 
-		// 4. Jalankan batch OCR pada seluruh potongan ROI dalam 1 kali kirim ke WinRT OCR daemon yang sudah warm!
+		// 4. Run batch OCR on all ROI strips in one request to the warm WinRT OCR daemon
 		List<Path> allRoiPaths = new ArrayList<>();
 		for (PreparedInvoice p : prepared) {
 			allRoiPaths.addAll(p.roiPaths);
 		}
 		Map<Path, List<String>> roiOcrMap = runBatchOcr(allRoiPaths);
 
-		// 5. Parse hasil ROI & kumpulkan invoice yang butuh fallback full-image OCR (jika ada)
+		// 5. Parse ROI results and collect any invoices needing full-image OCR fallback
 		ParsedInvoice[] parsedResults = new ParsedInvoice[dueRows.size()];
 		List<Integer> fallbackIndices = new ArrayList<>();
 		List<Path> fallbackFullPaths = new ArrayList<>();
@@ -191,7 +191,7 @@ public class Challenge02 {
 		}
 
 		if (!fallbackIndices.isEmpty()) {
-			System.out.println("[Challenge02-Java] Menjalankan fallback full-image OCR untuk " + fallbackIndices.size() + " invoice...");
+			System.out.println("[Challenge02-Java] Running full-image OCR fallback for " + fallbackIndices.size() + " invoice(s)...");
 			Map<Path, List<String>> fullOcrMap = runBatchOcr(fallbackFullPaths);
 			for (int k = 0; k < fallbackIndices.size(); k++) {
 				int idx = fallbackIndices.get(k);
@@ -200,7 +200,7 @@ public class Challenge02 {
 			}
 		}
 
-		// 6. Generate CSV 100% identik dengan example.csv
+		// 6. Generate CSV matching example.csv 100%
 		List<String> csvLines = new ArrayList<>();
 		csvLines.add("ID,DueDate,InvoiceNo,InvoiceDate,CompanyName,TotalDue");
 		for (int i = 0; i < dueRows.size(); i++) {
@@ -219,20 +219,20 @@ public class Challenge02 {
 
 		File csvFile = writeCsvFile(outputCsvPath, csvLines);
 
-		// 7. Upload CSV (sudah berada di halaman terakhir sehingga #submit terlihat)
+		// 7. Upload CSV (already on the last page so #submit is visible)
 		wait.until(ExpectedConditions.visibilityOfElementLocated(By.id("submit")));
 		driver.findElement(By.cssSelector("#submit input[type='file']")).sendKeys(csvFile.getAbsolutePath());
 
-		// 8. Verifikasi hasil lulus (CONGRATS!)
+		// 8. Verify passing result (CONGRATS!)
 		wait.until(ExpectedConditions.visibilityOfElementLocated(By.cssSelector(".success-container")));
 		String badge = driver.findElement(By.cssSelector(".success-badge")).getText().trim();
 		String score = driver.findElement(By.cssSelector(".success-score")).getText().trim();
 		System.out.println("======================================================================");
 		System.out.println("[Challenge02-Java] STATUS : " + badge);
-		System.out.println("[Challenge02-Java] HASIL  : " + score);
+		System.out.println("[Challenge02-Java] RESULT : " + score);
 		System.out.println("======================================================================");
 
-		Assert.assertEquals(badge.toUpperCase(Locale.ROOT), "CONGRATS!", "Challenge 02 belum lulus: " + score);
+		Assert.assertEquals(badge.toUpperCase(Locale.ROOT), "CONGRATS!", "Challenge 02 failed: " + score);
 	}
 
 	@AfterTest
@@ -245,12 +245,12 @@ public class Challenge02 {
 				driver.quit();
 			}
 		} else {
-			System.out.println("[Challenge02-Java] Browser sengaja dibiarkan terbuka agar skor dan waktu dapat di-screenshot.");
+			System.out.println("[Challenge02-Java] Browser intentionally left open for screenshots.");
 		}
 	}
 
 	// =========================================================================
-	// Ekstraksi Instan Seluruh Baris DataTables + Filter Due Date <= Hari Ini
+	// Instant DataTables Extraction + Due Date <= Today Filter
 	// =========================================================================
 
 	@SuppressWarnings("unchecked")
@@ -286,7 +286,7 @@ public class Challenge02 {
 			return dueRows;
 		}
 
-		// Fallback jika DataTables API tidak tersedia: iterasi pagination cepat
+		// Fallback when DataTables API is unavailable: fast Next pagination
 		while (true) {
 			List<WebElement> trs = driver.findElements(By.cssSelector("#tableSandbox tbody tr"));
 			for (WebElement tr : trs) {
@@ -313,7 +313,7 @@ public class Challenge02 {
 	}
 
 	// =========================================================================
-	// Download Paralel + Deteksi Template + ROI Crop (2x Grayscale Upscale)
+	// Parallel Download + Template Detection + Composite ROI Strip (2x Grayscale)
 	// =========================================================================
 
 	private List<PreparedInvoice> downloadAndPrepareRoiCrops(List<InvoiceRow> rows) throws Exception {
@@ -335,16 +335,16 @@ public class Challenge02 {
 								.build();
 						HttpResponse<byte[]> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray());
 						if (resp.statusCode() != 200) {
-							throw new IllegalStateException("Gagal download invoice (" + resp.statusCode() + "): " + row.invoiceUrl);
+							throw new IllegalStateException("Failed to download invoice (" + resp.statusCode() + "): " + row.invoiceUrl);
 						}
 
 						BufferedImage src = ImageIO.read(new ByteArrayInputStream(resp.body()));
 						if (src == null) {
-							throw new IllegalStateException("Gagal decode gambar invoice: " + row.invoiceUrl);
+							throw new IllegalStateException("Failed to decode invoice image: " + row.invoiceUrl);
 						}
 
 						boolean isTemplate1 = src.getWidth() > 800 && src.getHeight() < 1100;
-						// Gabungkan seluruh ROI per invoice menjadi 1 strip vertikal mungil (3x lebih sedikit call WinRT OCR!)
+						// Combine all ROIs per invoice into 1 compact vertical strip (3x fewer WinRT OCR calls)
 						Path stripPath = saveCompositeRoiStrip(src, isTemplate1, tmpDir.resolve("strip_" + idx + ".png"));
 						List<Path> roiPaths = Collections.singletonList(stripPath);
 
@@ -446,7 +446,7 @@ public class Challenge02 {
 			}
 			int exit = proc.waitFor();
 			if (exit != 0) {
-				throw new IllegalStateException("Tesseract CLI gagal (exit " + exit + ").");
+				throw new IllegalStateException("Tesseract CLI failed (exit " + exit + ").");
 			}
 			results.put(img, lines);
 		}
@@ -454,7 +454,7 @@ public class Challenge02 {
 	}
 
 	// =========================================================================
-	// Parsing & Validasi Ketat (ROI Primary + Full-Image Fallback)
+	// Strict Parsing & Validation (ROI Primary + Full-Image Fallback)
 	// =========================================================================
 
 	private ParsedInvoice tryParseFromRoi(PreparedInvoice prep, Map<Path, List<String>> ocrMap) {
@@ -485,7 +485,7 @@ public class Challenge02 {
 		String totalDue = extractTotalFromText(lines, false);
 
 		if (!isValidParsed(invoiceNo, invoiceDate, companyName, totalDue)) {
-			throw new IllegalStateException("Fallback OCR tidak lengkap untuk " + sourceUrl
+			throw new IllegalStateException("Fallback OCR incomplete for " + sourceUrl
 					+ " -> company=" + companyName + ", no=" + invoiceNo
 					+ ", date=" + invoiceDate + ", total=" + totalDue + "\nRaw OCR:\n" + fullText);
 		}
@@ -664,7 +664,7 @@ public class Challenge02 {
 				"    return $res.Lines\n" +
 				"  } finally { $stream.Dispose() }\n" +
 				"}\n" +
-				"# Warmup JIT + language model sebelum timer dimulai\n" +
+				"# Warm up JIT + language model before challenge timer starts\n" +
 				"$null = OcrOne '" + dummyPng.toAbsolutePath().toString().replace("'", "''") + "'\n" +
 				"[Console]::Out.WriteLine('<<<READY>>>')\n" +
 				"[Console]::Out.Flush()\n" +
@@ -702,7 +702,7 @@ public class Challenge02 {
 			}
 			if (!ready) {
 				close();
-				throw new IllegalStateException("WinRT OCR daemon gagal inisialisasi.");
+				throw new IllegalStateException("WinRT OCR daemon failed to initialize.");
 			}
 		}
 

@@ -34,14 +34,14 @@ import org.w3c.dom.NodeList;
 /**
  * Challenge 01: The Automation Challenge (https://www.theautomationchallenge.com/)
  *
- * Fitur & Optimasi Kecepatan:
- * - Auto-Signup otomatis sebelum klik Start menggunakan email unik berbasis timestamp
- *   (membaca GMAIL_USER dari .env lokal jika tersedia, tanpa hardcode data pribadi).
- * - Pre-load seluruh 50 baris dari data01/challenge.xlsx ke memori sebelum timer jalan
- *   (pure Java ZIP + XML parser, akurasi format 100% tanpa library eksternal).
- * - Satu eksekusi JavascriptExecutor per baris untuk memetakan 7 label visible -> input aktif,
- *   mengisi nilai lewat native HTMLInputElement setter + event input/change/blur, dan klik Submit.
- * - Penanganan otomatis pop-up simulasi reCAPTCHA serta sinkronisasi perubahan Round.
+ * Key Features & Speed Optimizations:
+ * - Automated sign-up before clicking Start using a unique timestamped email
+ *   (reads GMAIL_USER from a local .env file when present; no personal credentials hardcoded).
+ * - Pre-loads all 50 rows from data01/challenge.xlsx into memory before the timer starts
+ *   (pure-Java ZIP + XML parser, 100% display-format accuracy with zero extra dependencies).
+ * - Single JavascriptExecutor call per row to map 7 visible labels -> active inputs,
+ *   set values via native HTMLInputElement setter + input/change/blur events, and click Submit.
+ * - Automatic handling of the random simulated reCAPTCHA modal and strict Round synchronization.
  */
 public class Challenge01 {
 
@@ -59,8 +59,8 @@ public class Challenge01 {
 		"Date"
 	};
 
-	// Satu eksekusi JS per baris: temukan 7 input visible berdasarkan label visible -> set value via native setter
-	// + dispatch input/change/blur -> klik Submit (mengurangi 9 round-trip WebDriver menjadi 1 panggilan!)
+	// Single JS execution per row: locate 7 visible inputs via visible labels -> set value via native setter
+	// + dispatch input/change/blur -> click Submit (reduces 9 WebDriver round-trips to 1 call)
 	private static final String JS_FILL_AND_SUBMIT_ROW =
 		"const labels = arguments[0];" +
 		"const values = arguments[1];" +
@@ -148,9 +148,9 @@ public class Challenge01 {
 
 	@BeforeTest
 	public void beforeTest() throws Exception {
-		// 1. Pre-load seluruh 50 baris Excel ke memori sebelum browser membuka situs & sebelum timer jalan
+		// 1. Pre-load all 50 Excel rows into memory before opening the site and starting the timer
 		cachedRows = loadExcelData();
-		System.out.println("[Challenge01-Java] Pre-loaded " + cachedRows.length + " baris dari " + EXCEL_PATH);
+		System.out.println("[Challenge01-Java] Pre-loaded " + cachedRows.length + " rows from " + EXCEL_PATH);
 
 		ChromeOptions options = new ChromeOptions();
 		options.addArguments("--start-maximized");
@@ -162,13 +162,13 @@ public class Challenge01 {
 
 		driver.get(TARGET_URL);
 
-		// Tunggu halaman siap
+		// Wait for page readiness
 		wait.until(d -> findVisibleButtonByText("Start") != null || findVisibleButtonByText("Submit") != null);
 
-		// 2. Auto-Signup akun sementara unik SEBELUM klik Start
+		// 2. Auto-Signup with a temporary unique account BEFORE clicking Start
 		performAutoSignupIfNeeded();
 
-		// 3. Klik Start via JS (agar kursor tidak hover di atas tombol Round/Reset)
+		// 3. Click Start via JS (so the cursor does not hover over the Round/Reset button)
 		if (findVisibleButtonByText("Submit") == null) {
 			WebElement startBtn = wait.until(d -> findVisibleButtonByText("Start"));
 			startNano = System.nanoTime();
@@ -178,7 +178,7 @@ public class Challenge01 {
 		}
 
 		wait.until(d -> findVisibleButtonByText("Submit") != null);
-		System.out.println("[Challenge01-Java] Challenge dimulai! Memproses 50 baris...");
+		System.out.println("[Challenge01-Java] Challenge started! Processing 50 rows...");
 	}
 
 	@DataProvider(name = "formData")
@@ -210,7 +210,7 @@ public class Challenge01 {
 			date
 		};
 
-		// Isi 7 field + klik Submit dalam 1 panggilan JS (handle reCAPTCHA tanpa blocking animasi)
+		// Populate all 7 fields and click Submit in a single JS call (handles simulated reCAPTCHA non-blocking)
 		WebDriverWait rowWait = new WebDriverWait(driver, Duration.ofSeconds(15), Duration.ofMillis(5));
 		rowWait.until(d -> "SUBMITTED".equals(
 				js.executeScript(JS_FILL_AND_SUBMIT_ROW, (Object) FIELD_LABELS, (Object) values)));
@@ -224,21 +224,21 @@ public class Challenge01 {
 		double elapsedSec = (System.nanoTime() - startNano) / 1_000_000_000.0;
 		String resultSnippet = waitAndReadCompletionSummary();
 		System.out.println("======================================================================");
-		System.out.println(String.format("[Challenge01-Java] Selesai %d baris dalam %.3f s",
+		System.out.println(String.format("[Challenge01-Java] Completed %d rows in %.3f s",
 				completedRows, elapsedSec));
-		System.out.println("[Challenge01-Java] Ringkasan layar hasil:\n" + resultSnippet);
+		System.out.println("[Challenge01-Java] Result screen summary:\n" + resultSnippet);
 		System.out.println("======================================================================");
 		if ("false".equalsIgnoreCase(System.getenv("KEEP_OPEN"))) {
 			if (driver != null) {
 				driver.quit();
 			}
 		} else {
-			System.out.println("[Challenge01-Java] Browser sengaja dibiarkan terbuka agar skor dan waktu dapat di-screenshot.");
+			System.out.println("[Challenge01-Java] Browser intentionally left open for screenshots.");
 		}
 	}
 
 	// =========================================================================
-	// Auto-Signup (Tanpa Hardcode Data Pribadi)
+	// Auto-Signup (No Hardcoded Personal Data)
 	// =========================================================================
 
 	private void performAutoSignupIfNeeded() {
@@ -254,12 +254,12 @@ public class Challenge01 {
 				: "nabil.auto." + ts + "@gmail.com";
 		String password = "AutoRun#" + ts;
 
-		System.out.println("[Challenge01-Java] Auto-Signup dengan akun sementara: " + email);
+		System.out.println("[Challenge01-Java] Auto-Signup with temporary account: " + email);
 		signUpOrLogin.click();
 
 		wait.until(d -> findVisibleButtonByText("SIGN UP") != null);
 
-		// Isi 4 field modal Sign Up sekaligus
+		// Populate all 4 Sign-Up modal fields in one JS call
 		js.executeScript(
 			"const [fn, ln, em, pw] = arguments;" +
 			"const isVisible = (el) => {" +
@@ -284,13 +284,13 @@ public class Challenge01 {
 		);
 
 		WebElement signUpBtn = findVisibleButtonByText("SIGN UP");
-		Assert.assertNotNull(signUpBtn, "Tombol SIGN UP tidak ditemukan.");
+		Assert.assertNotNull(signUpBtn, "SIGN UP button not found.");
 		signUpBtn.click();
 
-		// Tunggu hingga sesi aktif (modal Sign Up tertutup & tombol SIGN UP OR LOGIN menghilang)
+		// Wait until session is active (Sign-Up modal closes and SIGN UP OR LOGIN button disappears)
 		wait.until(d -> findVisibleButtonByText("SIGN UP") == null
 				&& findVisibleButtonByText("SIGN UP OR LOGIN") == null);
-		System.out.println("[Challenge01-Java] Auto-Signup berhasil! Sesi aktif, siap klik Start.");
+		System.out.println("[Challenge01-Java] Auto-Signup succeeded! Session is active, ready to click Start.");
 	}
 
 	private static String loadGmailUserFromEnv() {
@@ -325,7 +325,7 @@ public class Challenge01 {
 	}
 
 	// =========================================================================
-	// Helper: Sinkronisasi Round & Deteksi Skor Akhir
+	// Helper: Round Synchronization & Final Score Detection
 	// =========================================================================
 
 	private void waitForRoundAdvance(int submittedRowNumber) {
@@ -394,12 +394,12 @@ public class Challenge01 {
 	}
 
 	// =========================================================================
-	// Pure-Java XLSX Reader (Zero external dependency, format string 100% utuh)
+	// Pure-Java XLSX Reader (Zero external dependencies, exact string fidelity)
 	// =========================================================================
 
 	private Object[][] loadExcelData() throws Exception {
 		List<Map<String, String>> rows = readXlsxAsMaps(EXCEL_PATH);
-		Assert.assertFalse(rows.isEmpty(), "Data Excel kosong: " + EXCEL_PATH);
+		Assert.assertFalse(rows.isEmpty(), "Excel data is empty: " + EXCEL_PATH);
 		Object[][] data = new Object[rows.size()][7];
 		for (int i = 0; i < rows.size(); i++) {
 			Map<String, String> r = rows.get(i);
@@ -422,7 +422,7 @@ public class Challenge01 {
 	private static List<Map<String, String>> readXlsxAsMaps(String filePath) throws Exception {
 		File file = new File(filePath);
 		if (!file.exists()) {
-			throw new IllegalStateException("File Excel tidak ditemukan: " + filePath);
+			throw new IllegalStateException("Excel file not found: " + filePath);
 		}
 
 		List<String> sharedStrings = new ArrayList<>();
@@ -452,7 +452,7 @@ public class Challenge01 {
 
 			ZipEntry sheetEntry = zip.getEntry("xl/worksheets/sheet1.xml");
 			if (sheetEntry == null) {
-				throw new IllegalStateException("Worksheet sheet1.xml tidak ditemukan di " + filePath);
+				throw new IllegalStateException("Worksheet sheet1.xml not found in " + filePath);
 			}
 
 			try (InputStream is = zip.getInputStream(sheetEntry)) {

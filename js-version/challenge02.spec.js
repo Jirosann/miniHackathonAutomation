@@ -89,7 +89,7 @@ function extractVerifiedTotal(text) {
     }
   }
 
-  // Validasi silang Subtotal + Tax == Total
+  // Cross-validate Subtotal + Tax == Total
   if (amounts.length >= 3) {
     const total = amounts[amounts.length - 1];
     const tax = amounts[amounts.length - 2];
@@ -117,22 +117,22 @@ function extractVerifiedTotal(text) {
 }
 
 /**
- * Jalur super-cepat Composite ROI Strip OCR (1 job OCR per invoice -> 6 invoice = 1 putaran paralel penuh!):
- * - Template 1 (816x1056): gabung 2 ROI mungil (company + right header) menjadi 1 strip vertikal kecil
- * - Template 2 (793x1122): gabung 3 ROI mungil (company + date/no + subtotal/tax/total) menjadi 1 strip vertikal kecil
- * Jika ada 1 field saja yang kosong atau gagal validasi regex/matematika, otomatis fallback ke full-image OCR!
+ * Ultra-fast Composite ROI Strip OCR pipeline (1 OCR job per invoice -> 6 invoices = 1 parallel wave):
+ * - Template 1 (816x1056): combines 2 compact ROIs (company + right header) into 1 vertical strip
+ * - Template 2 (793x1122): combines 3 compact ROIs (company + date/no + subtotal/tax/total) into 1 vertical strip
+ * If any field is empty or fails regex/math validation, automatically falls back to full-image OCR.
  */
 async function extractInvoiceFastWithFallback(scheduler, invoiceUrl) {
   const response = await fetch(invoiceUrl);
   if (!response.ok) {
-    throw new Error(`Gagal download invoice (${response.status}): ${invoiceUrl}`);
+    throw new Error(`Failed to download invoice (${response.status}): ${invoiceUrl}`);
   }
   const rawBuffer = Buffer.from(await response.arrayBuffer());
   const meta = await sharp(rawBuffer).metadata();
   const width = meta.width || 800;
   const height = meta.height || 1000;
 
-  // Deteksi instan template berdasarkan dimensi gambar (<0.1ms)
+  // Instant template detection from image dimensions (<0.1ms)
   const isTemplate1 = width > 800 && height < 1100;
 
   let roiResult = null;
@@ -181,7 +181,7 @@ async function extractInvoiceFastWithFallback(scheduler, invoiceUrl) {
         roiResult = { invoiceNo, invoiceDate, companyName, totalDue };
       }
     } else {
-      // Template 2 (793x1122): gabung 3 ROI mungil ke 1 strip vertikal (1 job OCR saja per invoice!)
+      // Template 2 (793x1122): combine 3 compact ROIs into 1 vertical strip (single OCR job per invoice)
       const [compBuf, hdrBuf, totBuf] = await Promise.all([
         sharp(rawBuffer)
           .extract({ left: 45, top: 50, width: 350, height: 48 })
@@ -226,7 +226,7 @@ async function extractInvoiceFastWithFallback(scheduler, invoiceUrl) {
       const invoiceNo = parseInvoiceNo(text);
       const invoiceDate = parseDateToDdMmYyyy(text);
 
-      // Verifikasi ketat Subtotal + Tax == Total
+      // Strict Subtotal + Tax == Total cross-validation
       const nums = [];
       const re = /([\d,]+\.\d{2})/g;
       let m;
@@ -251,8 +251,8 @@ async function extractInvoiceFastWithFallback(scheduler, invoiceUrl) {
     return roiResult;
   }
 
-  // Fallback otomatis ke full-image OCR agar akurasi selalu terjaga 100%
-  console.log(`[Challenge02-JS] Fallback full-image OCR untuk ${invoiceUrl}`);
+  // Automatic fallback to full-image OCR to guarantee 100% accuracy
+  console.log(`[Challenge02-JS] Falling back to full-image OCR for ${invoiceUrl}`);
   const fullPng = await sharp(rawBuffer)
     .resize({ width: width * 2, kernel: sharp.kernel.cubic })
     .grayscale()
@@ -299,14 +299,14 @@ async function extractInvoiceFastWithFallback(scheduler, invoiceUrl) {
   const totalDue = extractVerifiedTotal(text);
 
   if (!companyName || !invoiceNo || !invoiceDate || !totalDue) {
-    throw new Error(`Fallback OCR tidak lengkap untuk ${invoiceUrl}: ${JSON.stringify({ companyName, invoiceNo, invoiceDate, totalDue })}`);
+    throw new Error(`Fallback OCR incomplete for ${invoiceUrl}: ${JSON.stringify({ companyName, invoiceNo, invoiceDate, totalDue })}`);
   }
   return { invoiceNo, invoiceDate, companyName, totalDue };
 }
 
 /**
- * Mengekstrak seluruh baris tabel dari jQuery DataTables di memori dalam 1 panggilan instan
- * sekaligus lompat ke halaman terakhir agar #submit langsung visible (fallback ke klik Next bila perlu).
+ * Extracts all table rows across all pages directly from in-memory jQuery DataTables in 1 call
+ * and jumps to the last page so #submit becomes visible (falls back to Next pagination if unavailable).
  */
 async function extractAllTableRowsInstant(page) {
   const fromDataTables = await page.evaluate(() => {
@@ -323,7 +323,7 @@ async function extractAllTableRowsInstant(page) {
           invoiceUrl: link ? link.href : ''
         };
       });
-      // Lompat langsung ke halaman terakhir agar event page.dt memunculkan #submit
+      // Jump directly to the last page so the page.dt event reveals #submit
       dt.page('last').draw('page');
       return rows;
     }
@@ -334,7 +334,7 @@ async function extractAllTableRowsInstant(page) {
     return fromDataTables;
   }
 
-  // Fallback jika DataTables API tidak tersedia: iterasi pagination cepat
+  // Fallback when DataTables API is unavailable: iterate pagination quickly
   const rows = [];
   while (true) {
     const pageRows = await page.$$eval('#tableSandbox tbody tr', (trs) =>
@@ -359,7 +359,7 @@ async function extractAllTableRowsInstant(page) {
 }
 
 test('Challenge 02 - Sub-Second ROI OCR & Parallel Promise.all', async ({ page }) => {
-  // 0. Pre-warm worker pool OCR (termasuk 1 dummy recognize untuk WASM JIT) + koneksi HTTP SEBELUM START!
+  // 0. Pre-warm OCR worker pool (including dummy recognize for WASM JIT) + HTTP connection BEFORE clicking START
   const scheduler = createScheduler();
   const dummyPng = await sharp({
     create: { width: 32, height: 32, channels: 3, background: { r: 255, g: 255, b: 255 } }
@@ -379,10 +379,10 @@ test('Challenge 02 - Sub-Second ROI OCR & Parallel Promise.all', async ({ page }
     const startBtn = page.locator('#start');
     await expect(startBtn).toBeVisible({ timeout: 20_000 });
 
-    // 1. Klik START (timer challenge mulai berjalan di sini)
+    // 1. Click START (challenge timer begins here)
     await startBtn.click();
 
-    // Tunggu AJAX /seed selesai: input#hash terisi & baris tabel siap
+    // Wait for /seed AJAX to populate input#hash and render table rows
     await page.waitForFunction(
       () => {
         const hashEl = document.getElementById('hash');
@@ -392,17 +392,17 @@ test('Challenge 02 - Sub-Second ROI OCR & Parallel Promise.all', async ({ page }
       { timeout: 15_000, polling: 10 }
     );
 
-    // 2. Ekstraksi instan seluruh baris (halaman 1..N) dalam 1 panggilan DataTables + filter awal Due Date <= hari ini
+    // 2. Single-call DataTables extraction across all pages + early filter (Due Date <= today)
     const allRows = await extractAllTableRowsInstant(page);
     const today = getTodayDateOnly();
     const dueRows = allRows.filter(
       (r) => r.id && r.dueDateText && r.invoiceUrl && parseDdMmYyyy(r.dueDateText).getTime() <= today.getTime()
     );
 
-    console.log(`[Challenge02-JS] Total baris: ${allRows.length} | Jatuh tempo (Due Date <= hari ini): ${dueRows.length}`);
+    console.log(`[Challenge02-JS] Total rows: ${allRows.length} | Due invoices (Due Date <= today): ${dueRows.length}`);
     expect(dueRows.length).toBeGreaterThan(0);
 
-    // 3. Download paralel + ROI Crop OCR paralel (Promise.all menjaga urutan tabel 100%)
+    // 3. Parallel HTTP download + Composite ROI Crop OCR (Promise.all preserves exact table row order)
     const processedRows = await Promise.all(
       dueRows.map(async (row) => {
         const parsed = await extractInvoiceFastWithFallback(scheduler, row.invoiceUrl);
@@ -410,7 +410,7 @@ test('Challenge 02 - Sub-Second ROI OCR & Parallel Promise.all', async ({ page }
       })
     );
 
-    // 4. Bangun CSV di memori & upload langsung via Buffer (tanpa menunggu disk I/O sebelum stop timer!)
+    // 4. Build CSV in memory and upload directly via Buffer (zero disk wait before stopping timer)
     const csvLines = ['ID,DueDate,InvoiceNo,InvoiceDate,CompanyName,TotalDue'];
     processedRows.forEach((r, idx) => {
       const line = [r.id, r.dueDateText, r.invoiceNo, r.invoiceDate, r.companyName, r.totalDue].join(',');
@@ -425,11 +425,11 @@ test('Challenge 02 - Sub-Second ROI OCR & Parallel Promise.all', async ({ page }
       buffer: Buffer.from(csvContent, 'utf8')
     });
 
-    // Simpan juga salinan CSV lokal setelah upload dipicu
+    // Persist a local CSV copy after upload has been triggered
     fs.mkdirSync(path.dirname(OUTPUT_CSV_PATH), { recursive: true });
     fs.writeFileSync(OUTPUT_CSV_PATH, csvContent, 'utf8');
 
-    // 5. Verifikasi hasil lulus (CONGRATS!)
+    // 5. Verify passing result (CONGRATS!)
     const successContainer = page.locator('.success-container');
     await expect(successContainer).toBeVisible({ timeout: 15_000 });
 
@@ -437,17 +437,17 @@ test('Challenge 02 - Sub-Second ROI OCR & Parallel Promise.all', async ({ page }
     const score = (await page.locator('.success-score').innerText()).trim();
     console.log('======================================================================');
     console.log(`[Challenge02-JS] STATUS : ${badge}`);
-    console.log(`[Challenge02-JS] HASIL  : ${score}`);
+    console.log(`[Challenge02-JS] RESULT : ${score}`);
     console.log('======================================================================');
 
     expect(badge.toUpperCase()).toBe('CONGRATS!');
 
     if (KEEP_OPEN) {
-      console.log('[Challenge02-JS] Browser dibiarkan terbuka untuk screenshot. Tutup Chrome jika sudah selesai.');
+      console.log('[Challenge02-JS] Browser left open for screenshots. Close Chrome when done.');
       try {
         await page.waitForEvent('close', { timeout: 0 });
       } catch {
-        // User menutup browser
+        // User closed the browser
       }
     }
   } finally {
