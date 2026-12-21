@@ -1,0 +1,31 @@
+# Build & IDE outputs
+bin/
+target/
+test-output/
+*.class
+*.log
+
+# Node.js & Playwright
+node_modules/
+playwright-report/
+test-results/
+blob-report/
+playwright/.cache/
+
+# Generated outputs & temporary OCR/download artifacts
+output/
+*.traineddata
+tmp/
+*.tmp
+
+# Local prompt & assistant config files
+prompt_*.md
+*prompt*.md
+.antigravity/
+.gemini/
+.agent/
+.claude/
+
+# OS files
+.DS_Store
+Thumbs.db
