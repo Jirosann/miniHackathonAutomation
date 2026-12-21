@@ -20,7 +20,7 @@ const FIELD_DEFINITIONS = [
 ];
 
 /**
- * Membaca GMAIL_USER dari file .env lokal (jika tersedia) tanpa hardcode data pribadi.
+ * Reads GMAIL_USER from a local .env file (if present) without hardcoding personal credentials.
  */
 function loadGmailUserFromEnv() {
   if (process.env.GMAIL_USER && process.env.GMAIL_USER.trim()) {
@@ -45,7 +45,7 @@ function loadGmailUserFromEnv() {
 }
 
 /**
- * Membuat kredensial Sign Up unik berbasis timestamp untuk setiap sesi otomatis.
+ * Generates unique timestamped sign-up credentials for each automated run.
  */
 function generateSignupCredentials() {
   const ts = Date.now();
@@ -62,7 +62,7 @@ function generateSignupCredentials() {
 }
 
 /**
- * Pre-load seluruh 50 baris dari challenge.xlsx ke memori sebelum timer Start berjalan.
+ * Pre-loads all 50 rows from challenge.xlsx into memory before the Start timer begins.
  */
 function readChallengeExcel(filePath) {
   const workbook = XLSX.readFile(filePath, { raw: false });
@@ -81,7 +81,7 @@ function readChallengeExcel(filePath) {
 }
 
 /**
- * Melakukan Auto-Signup di modal "SIGN UP OR LOGIN" sampai sesi aktif SEBELUM tombol Start diklik.
+ * Completes the "SIGN UP OR LOGIN" modal until the session is active BEFORE clicking Start.
  */
 async function performAutoSignup(page) {
   const signUpOrLoginBtn = page.locator('button:visible').filter({ hasText: /^SIGN UP OR LOGIN$/i }).first();
@@ -93,7 +93,7 @@ async function performAutoSignup(page) {
   }
 
   const creds = generateSignupCredentials();
-  console.log(`[Challenge01-JS] Auto-Signup dengan akun sementara: ${creds.email}`);
+  console.log(`[Challenge01-JS] Auto-Signup with temporary account: ${creds.email}`);
 
   await signUpOrLoginBtn.click();
 
@@ -110,19 +110,19 @@ async function performAutoSignup(page) {
   await passInput.fill(creds.password);
   await signUpSubmitBtn.click();
 
-  // Tunggu hingga modal Sign Up tertutup dan tombol SIGN UP OR LOGIN menghilang (sesi aktif)
+  // Wait until the Sign-Up modal closes and the SIGN UP OR LOGIN button disappears (session active)
   await expect(signUpSubmitBtn).toBeHidden({ timeout: 20_000 });
   await expect(signUpOrLoginBtn).toBeHidden({ timeout: 20_000 });
-  console.log('[Challenge01-JS] Auto-Signup berhasil! Sesi aktif, siap klik Start.');
+  console.log('[Challenge01-JS] Auto-Signup succeeded! Session is active, ready to click Start.');
 }
 
 test('Challenge 01 - Auto-Signup & Ultra-Fast Dynamic Form (50 rows)', async ({ page }) => {
-  // 1. Pre-load seluruh 50 baris Excel ke memori sebelum browser membuka situs / timer jalan
+  // 1. Pre-load all 50 Excel rows into memory before opening the site / starting the timer
   const rows = readChallengeExcel(EXCEL_PATH);
   expect(rows.length).toBe(50);
-  console.log(`[Challenge01-JS] Pre-loaded ${rows.length} baris dari ${EXCEL_PATH}`);
+  console.log(`[Challenge01-JS] Pre-loaded ${rows.length} rows from ${EXCEL_PATH}`);
 
-  // Blokir hanya font/analytics eksternal (JANGAN blokir CSS karena situs memakai CSS untuk menyembunyikan decoy input)
+  // Block only external fonts/analytics (DO NOT block CSS because the site hides decoy inputs via CSS)
   await page.route('**/*', (route) => {
     const req = route.request();
     const type = req.resourceType();
@@ -143,11 +143,11 @@ test('Challenge 01 - Auto-Signup & Ultra-Fast Dynamic Form (50 rows)', async ({ 
 
   await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
 
-  // 2. Selesaikan Auto-Signup sebelum klik Start
+  // 2. Complete Auto-Signup before clicking Start
   await performAutoSignup(page);
 
-  // 3. Klik Start via DOM click (agar kursor tidak hover di atas tombol Round/Reset)
-  //    lalu jalankan seluruh loop 50 baris di dalam satu page.evaluate() (nol latensi IPC per field!)
+  // 3. Click Start via DOM (so the mouse cursor does not hover over the Round/Reset button)
+  //    then execute the entire 50-row loop inside a single page.evaluate() (zero per-row IPC latency!)
   const startBtn = page.locator('button:visible').filter({ hasText: /^Start$/i }).first();
   await expect(startBtn).toBeVisible({ timeout: 10_000 });
   await page.mouse.move(10, 10);
@@ -159,7 +159,7 @@ test('Challenge 01 - Auto-Signup & Ultra-Fast Dynamic Form (50 rows)', async ({ 
     async ({ allRows, fieldLabels }) => {
       const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-      // MessageChannel micro-yield (tanpa 4ms clamp setTimeout & tanpa 16.6ms delay rAF) -> sub-detik!
+      // MessageChannel micro-yield (avoids 4ms setTimeout clamp and 16.6ms rAF delay)
       const yieldChannel = new MessageChannel();
       const fastYield = () =>
         new Promise((resolve) => {
@@ -306,7 +306,7 @@ test('Challenge 01 - Auto-Signup & Ultra-Fast Dynamic Form (50 rows)', async ({ 
         input.dispatchEvent(new Event('blur', { bubbles: true }));
       };
 
-      // Tunggu tombol Submit pertama tampil setelah klik Start
+      // Wait for the first Submit button to appear after clicking Start
       const startDeadline = performance.now() + 15_000;
       while (performance.now() < startDeadline && !findActiveFieldsAndSubmit()) {
         await fastYield();
@@ -326,7 +326,7 @@ test('Challenge 01 - Auto-Signup & Ultra-Fast Dynamic Form (50 rows)', async ({ 
           await fastYield();
         }
         if (!active) {
-          throw new Error(`Field aktif tidak ditemukan pada baris ${i + 1}`);
+          throw new Error(`Active fields not found on row ${i + 1}`);
         }
 
         const values = allRows[i];
@@ -339,7 +339,7 @@ test('Challenge 01 - Auto-Signup & Ultra-Fast Dynamic Form (50 rows)', async ({ 
         const prevInputs = active.inputs;
         prevSubmit.click();
 
-        // Sinkronisasi ketat ke round berikutnya (atau layar hasil pada baris ke-50)
+        // Strictly synchronize to the next round (or the final completion screen on row 50)
         const submitted = i + 1;
         const expectedNext = `round ${submitted + 1} of ${totalRows}`;
         const advanceDeadline = performance.now() + 15_000;
@@ -365,7 +365,7 @@ test('Challenge 01 - Auto-Signup & Ultra-Fast Dynamic Form (50 rows)', async ({ 
         }
       }
 
-      // Tunggu teks skor akhir "Your success rate is 100% (350 out of 350 fields) in X seconds" muncul
+      // Wait for the final score line "Your success rate is 100% (350 out of 350 fields) in X seconds"
       const endDeadline = performance.now() + 10_000;
       let scoreLine = '';
       while (performance.now() < endDeadline) {
@@ -390,18 +390,18 @@ test('Challenge 01 - Auto-Signup & Ultra-Fast Dynamic Form (50 rows)', async ({ 
 
   const elapsedSec = ((performance.now() - t0) / 1000).toFixed(3);
   console.log('======================================================================');
-  console.log(`[Challenge01-JS] Wall-clock: ${elapsedSec} s | reCAPTCHA ditangani: ${summary.recaptchaHandled}x`);
+  console.log(`[Challenge01-JS] Wall-clock: ${elapsedSec} s | reCAPTCHA handled: ${summary.recaptchaHandled}x`);
   console.log(`[Challenge01-JS] WEBSITE SCORE: ${summary.scoreLine}`);
   console.log('======================================================================');
 
   expect(summary.scoreLine).toMatch(/100\s*%/i);
 
   if (KEEP_OPEN) {
-    console.log('[Challenge01-JS] Browser dibiarkan terbuka untuk screenshot. Tutup Chrome jika sudah selesai.');
+    console.log('[Challenge01-JS] Browser left open for screenshots. Close Chrome when done.');
     try {
       await page.waitForEvent('close', { timeout: 0 });
     } catch {
-      // User menutup browser
+      // User closed the browser
     }
   }
 });

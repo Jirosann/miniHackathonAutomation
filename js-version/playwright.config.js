@@ -7,7 +7,7 @@ module.exports = defineConfig({
   fullyParallel: false,
   workers: 1,
   retries: 0,
-  timeout: 10 * 60 * 1000, // 10 menit (cukup untuk login manual Ch01 / menahan browser untuk screenshot)
+  timeout: 10 * 60 * 1000, // 10 minutes (ample time to keep browser open for screenshots)
   reporter: [['list']],
   use: {
     channel: 'chrome',
