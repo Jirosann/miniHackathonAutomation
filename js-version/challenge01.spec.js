@@ -1,15 +1,12 @@
 // @ts-check
+const fs = require('fs');
 const path = require('path');
 const { test, expect } = require('@playwright/test');
 const XLSX = require('xlsx');
 
 const TARGET_URL = 'https://www.theautomationchallenge.com/';
 const EXCEL_PATH = path.resolve(__dirname, '..', 'data01', 'challenge.xlsx');
-
-// Opsional: set env var CH01_EMAIL & CH01_PASSWORD untuk login otomatis.
-// Jika kosong, skrip akan menunggu Anda login manual di Chrome lalu otomatis menjalankan challenge.
-const LOGIN_EMAIL = process.env.CH01_EMAIL || '';
-const LOGIN_PASSWORD = process.env.CH01_PASSWORD || '';
+const ENV_PATH = path.resolve(__dirname, '..', '.env');
 const KEEP_OPEN = process.env.KEEP_OPEN !== 'false';
 
 const FIELD_DEFINITIONS = [
@@ -23,8 +20,49 @@ const FIELD_DEFINITIONS = [
 ];
 
 /**
- * Membaca seluruh baris dari challenge.xlsx menggunakan SheetJS dengan format tampilan asli
- * (raw: false) agar simbol mata uang ($) dan format tanggal (dd/MM/yyyy) tidak berubah.
+ * Membaca GMAIL_USER dari file .env lokal (jika tersedia) tanpa hardcode data pribadi.
+ */
+function loadGmailUserFromEnv() {
+  if (process.env.GMAIL_USER && process.env.GMAIL_USER.trim()) {
+    return process.env.GMAIL_USER.trim();
+  }
+  if (!fs.existsSync(ENV_PATH)) {
+    return '';
+  }
+  const lines = fs.readFileSync(ENV_PATH, 'utf8').split(/\r?\n/);
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eqIdx = line.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = line.slice(0, eqIdx).trim();
+    const val = line.slice(eqIdx + 1).trim().replace(/^["']|["']$/g, '');
+    if (key === 'GMAIL_USER' && val) {
+      return val;
+    }
+  }
+  return '';
+}
+
+/**
+ * Membuat kredensial Sign Up unik berbasis timestamp untuk setiap sesi otomatis.
+ */
+function generateSignupCredentials() {
+  const ts = Date.now();
+  const gmailUser = loadGmailUserFromEnv();
+  const email = gmailUser
+    ? `${gmailUser.replace(/@gmail\.com$/i, '')}+${ts}@gmail.com`
+    : `nabil.auto.${ts}@gmail.com`;
+  return {
+    firstName: 'Muhammad Nabil',
+    lastName: 'Al Qadri',
+    email,
+    password: `AutoRun#${ts}`
+  };
+}
+
+/**
+ * Pre-load seluruh 50 baris dari challenge.xlsx ke memori sebelum timer Start berjalan.
  */
 function readChallengeExcel(filePath) {
   const workbook = XLSX.readFile(filePath, { raw: false });
@@ -37,84 +75,98 @@ function readChallengeExcel(filePath) {
       for (const [key, value] of Object.entries(row)) {
         normalized[key.trim().toLowerCase()] = String(value ?? '').trim();
       }
-      return normalized;
+      return FIELD_DEFINITIONS.map((f) => normalized[f.column] ?? '');
     })
-    .filter((row) => Object.values(row).some((v) => v.length > 0));
+    .filter((values) => values.some((v) => v.length > 0));
 }
 
 /**
- * Helper untuk mendeteksi dan menutup pop-up simulasi reCAPTCHA khas theautomationchallenge.com
- * (Bubble Popup berisi gambar ReCaptcha.PNG & tombol "presentation").
+ * Melakukan Auto-Signup di modal "SIGN UP OR LOGIN" sampai sesi aktif SEBELUM tombol Start diklik.
  */
-async function handleRecaptchaPopupIfPresent(page) {
-  const clicked = await page.evaluate(() => {
-    const isVisible = (el) => {
-      if (!el) return false;
-      const s = window.getComputedStyle(el);
-      if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) return false;
-      const r = el.getBoundingClientRect();
-      return r.width > 0 && r.height > 0;
-    };
+async function performAutoSignup(page) {
+  const signUpOrLoginBtn = page.locator('button:visible').filter({ hasText: /^SIGN UP OR LOGIN$/i }).first();
+  const startBtn = page.locator('button:visible').filter({ hasText: /^Start$/i }).first();
+  await expect(startBtn).toBeVisible({ timeout: 25_000 });
 
-    // 1. Cek tombol simulasi "presentation" yang sedang visible
-    const presBtn = Array.from(document.querySelectorAll('button')).find(
-      (b) => isVisible(b) && (b.textContent || '').trim().toLowerCase() === 'presentation'
-    );
-    if (presBtn) {
-      presBtn.click();
-      return true;
-    }
+  if ((await signUpOrLoginBtn.count()) === 0) {
+    return;
+  }
 
-    // 2. Fallback: cek tombol di dalam .Popup yang berisi teks/gambar reCAPTCHA
-    const popups = Array.from(document.querySelectorAll('.Popup')).filter(isVisible);
-    for (const p of popups) {
-      const txt = (p.innerText || '').toLowerCase();
-      const hasImg = !!p.querySelector('img[src*="ReCaptcha"], img[src*="recaptcha"]');
-      if (txt.includes('recaptcha') || txt.includes('not a robot') || hasImg) {
-        const btn = Array.from(p.querySelectorAll('button')).find(isVisible);
-        if (btn) {
-          btn.click();
-          return true;
-        }
-      }
+  const creds = generateSignupCredentials();
+  console.log(`[Challenge01-JS] Auto-Signup dengan akun sementara: ${creds.email}`);
+
+  await signUpOrLoginBtn.click();
+
+  const firstNameInput = page.locator('input[placeholder="First Name"]:visible').first();
+  const lastNameInput = page.locator('input[placeholder="Last Name"]:visible').first();
+  const emailInput = page.locator('input[type="email"]:visible').first();
+  const passInput = page.locator('input[type="password"]:visible').first();
+  const signUpSubmitBtn = page.locator('button:visible').filter({ hasText: /^SIGN UP$/i }).first();
+
+  await expect(firstNameInput).toBeVisible({ timeout: 10_000 });
+  await firstNameInput.fill(creds.firstName);
+  await lastNameInput.fill(creds.lastName);
+  await emailInput.fill(creds.email);
+  await passInput.fill(creds.password);
+  await signUpSubmitBtn.click();
+
+  // Tunggu hingga modal Sign Up tertutup dan tombol SIGN UP OR LOGIN menghilang (sesi aktif)
+  await expect(signUpSubmitBtn).toBeHidden({ timeout: 20_000 });
+  await expect(signUpOrLoginBtn).toBeHidden({ timeout: 20_000 });
+  console.log('[Challenge01-JS] Auto-Signup berhasil! Sesi aktif, siap klik Start.');
+}
+
+test('Challenge 01 - Auto-Signup & Ultra-Fast Dynamic Form (50 rows)', async ({ page }) => {
+  // 1. Pre-load seluruh 50 baris Excel ke memori sebelum browser membuka situs / timer jalan
+  const rows = readChallengeExcel(EXCEL_PATH);
+  expect(rows.length).toBe(50);
+  console.log(`[Challenge01-JS] Pre-loaded ${rows.length} baris dari ${EXCEL_PATH}`);
+
+  // Blokir hanya font/analytics eksternal (JANGAN blokir CSS karena situs memakai CSS untuk menyembunyikan decoy input)
+  await page.route('**/*', (route) => {
+    const req = route.request();
+    const type = req.resourceType();
+    const url = req.url();
+    if (
+      type === 'font' ||
+      url.includes('google-analytics') ||
+      url.includes('googletagmanager') ||
+      url.includes('fonts.googleapis.com') ||
+      url.includes('fonts.gstatic.com') ||
+      url.includes('hotjar') ||
+      url.includes('intercom')
+    ) {
+      return route.abort();
     }
-    return false;
+    return route.continue();
   });
 
-  if (clicked) {
-    console.log('[Challenge01-JS] Pop-up simulasi reCAPTCHA terdeteksi -> klik otomatis, menunggu animasi selesai...');
-    await page.waitForFunction(
-      () => {
-        const isVisible = (el) => {
-          if (!el) return false;
-          const s = window.getComputedStyle(el);
-          if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) return false;
-          const r = el.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
-        };
-        const popups = Array.from(document.querySelectorAll('.Popup')).filter((p) => {
-          if (!isVisible(p)) return false;
-          const txt = (p.innerText || '').toLowerCase();
-          const hasImg = !!p.querySelector('img[src*="ReCaptcha"], img[src*="recaptcha"]');
-          return txt.includes('recaptcha') || txt.includes('not a robot') || hasImg;
-        });
-        return popups.length === 0;
-      },
-      { timeout: 10_000, polling: 50 }
-    );
-    console.log('[Challenge01-JS] Pop-up simulasi reCAPTCHA berhasil ditutup.');
-    return true;
-  }
-  return false;
-}
+  await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
 
-/**
- * Menandai 7 elemen <input> yang sedang visible dengan atribut sementara berdasarkan teks label
- * visible yang berelasi (tanpa locator statis id/name/class), sehingga aman terhadap layout acak.
- */
-async function tagActiveDynamicInputs(page, labels) {
-  await page.waitForFunction(
-    (targetLabels) => {
+  // 2. Selesaikan Auto-Signup sebelum klik Start
+  await performAutoSignup(page);
+
+  // 3. Klik Start via DOM click (agar kursor tidak hover di atas tombol Round/Reset)
+  //    lalu jalankan seluruh loop 50 baris di dalam satu page.evaluate() (nol latensi IPC per field!)
+  const startBtn = page.locator('button:visible').filter({ hasText: /^Start$/i }).first();
+  await expect(startBtn).toBeVisible({ timeout: 10_000 });
+  await page.mouse.move(10, 10);
+
+  const labels = FIELD_DEFINITIONS.map((f) => f.label);
+  const t0 = performance.now();
+
+  const summary = await page.evaluate(
+    async ({ allRows, fieldLabels }) => {
+      const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+      // MessageChannel micro-yield (tanpa 4ms clamp setTimeout & tanpa 16.6ms delay rAF) -> sub-detik!
+      const yieldChannel = new MessageChannel();
+      const fastYield = () =>
+        new Promise((resolve) => {
+          yieldChannel.port1.onmessage = () => resolve();
+          yieldChannel.port2.postMessage(null);
+        });
+
       const isVisible = (el) => {
         if (!el) return false;
         const s = window.getComputedStyle(el);
@@ -122,46 +174,110 @@ async function tagActiveDynamicInputs(page, labels) {
         const r = el.getBoundingClientRect();
         return r.width > 0 && r.height > 0;
       };
+
+      const startEl = Array.from(document.querySelectorAll('button')).find(
+        (b) => isVisible(b) && (b.innerText || '').trim().toLowerCase() === 'start'
+      );
+      if (startEl) startEl.click();
+
       const inPopup = (el) => !!el.closest('.Popup');
 
-      // Bersihkan penanda sebelumnya
-      document.querySelectorAll('input[data-ch1-label]').forEach((el) => el.removeAttribute('data-ch1-label'));
-
-      const visibleInputs = Array.from(document.querySelectorAll('input')).filter(
-        (i) =>
-          isVisible(i) &&
-          !inPopup(i) &&
-          i.type !== 'password' &&
-          i.type !== 'email' &&
-          i.type !== 'hidden' &&
-          i.type !== 'checkbox'
-      );
-      const visibleLabels = Array.from(document.querySelectorAll('div.content, label')).filter(
-        (el) => isVisible(el) && !inPopup(el)
-      );
-
-      const used = new Set();
-      let matchedCount = 0;
-
-      for (const lbl of targetLabels) {
-        const labelEl = visibleLabels.find((el) => (el.textContent || '').trim() === lbl);
-        if (!labelEl) continue;
-
-        let matched = null;
-        let cur = labelEl.parentElement;
-        for (let depth = 0; depth < 6 && cur; depth++) {
-          const inside = visibleInputs.filter((i) => cur.contains(i) && !used.has(i));
-          if (inside.length === 1) {
-            matched = inside[0];
-            break;
+      const findVisibleRecaptchaButton = () => {
+        const pres = Array.from(document.querySelectorAll('button')).find(
+          (b) => isVisible(b) && !b.dataset.ch1RecaptchaClicked && (b.textContent || '').trim().toLowerCase() === 'presentation'
+        );
+        if (pres) return pres;
+        const popups = Array.from(document.querySelectorAll('.Popup')).filter(isVisible);
+        for (const p of popups) {
+          const txt = (p.innerText || '').toLowerCase();
+          const hasImg = !!p.querySelector('img[src*="ReCaptcha"], img[src*="recaptcha"]');
+          if (txt.includes('recaptcha') || txt.includes('not a robot') || hasImg) {
+            const btn = Array.from(p.querySelectorAll('button')).find(
+              (b) => isVisible(b) && !b.dataset.ch1RecaptchaClicked && (b.textContent || '').trim().toLowerCase() !== 'check'
+            );
+            if (btn) return btn;
           }
-          if (inside.length > 1) {
+        }
+        return null;
+      };
+
+      let recaptchaHandled = 0;
+
+      const handleRecaptchaIfPresent = () => {
+        const btn = findVisibleRecaptchaButton();
+        if (!btn) return false;
+        btn.dataset.ch1RecaptchaClicked = '1';
+        btn.click();
+        recaptchaHandled++;
+        return true;
+      };
+
+      const findActiveFieldsAndSubmit = () => {
+        const visibleInputs = Array.from(document.querySelectorAll('input')).filter(
+          (i) =>
+            isVisible(i) &&
+            !inPopup(i) &&
+            !i.disabled &&
+            i.type !== 'password' &&
+            i.type !== 'email' &&
+            i.type !== 'hidden' &&
+            i.type !== 'checkbox'
+        );
+        const visibleLabels = Array.from(document.querySelectorAll('div.content, label')).filter(
+          (el) => isVisible(el) && !inPopup(el)
+        );
+        const submitBtn =
+          Array.from(document.querySelectorAll('button')).find(
+            (b) => isVisible(b) && !inPopup(b) && (b.innerText || '').trim().toLowerCase() === 'submit'
+          ) || null;
+
+        if (!submitBtn || visibleInputs.length < fieldLabels.length) return null;
+
+        const used = new Set();
+        const inputs = [];
+
+        for (const lbl of fieldLabels) {
+          const labelEl = visibleLabels.find((el) => (el.textContent || '').trim() === lbl);
+          if (!labelEl) return null;
+
+          let matched = null;
+          let cur = labelEl.parentElement;
+          for (let depth = 0; depth < 6 && cur; depth++) {
+            const inside = visibleInputs.filter((i) => cur.contains(i) && !used.has(i));
+            if (inside.length === 1) {
+              matched = inside[0];
+              break;
+            }
+            if (inside.length > 1) {
+              const lr = labelEl.getBoundingClientRect();
+              const lcx = lr.left + lr.width / 2;
+              const lcy = lr.top + lr.height / 2;
+              let best = null;
+              let bestDist = Infinity;
+              for (const inp of inside) {
+                const ir = inp.getBoundingClientRect();
+                const dx = ir.left + ir.width / 2 - lcx;
+                const dy = ir.top + ir.height / 2 - lcy;
+                const d = dx * dx + dy * dy;
+                if (d < bestDist) {
+                  bestDist = d;
+                  best = inp;
+                }
+              }
+              matched = best;
+              break;
+            }
+            cur = cur.parentElement;
+          }
+
+          if (!matched) {
             const lr = labelEl.getBoundingClientRect();
             const lcx = lr.left + lr.width / 2;
             const lcy = lr.top + lr.height / 2;
             let best = null;
             let bestDist = Infinity;
-            for (const inp of inside) {
+            for (const inp of visibleInputs) {
+              if (used.has(inp)) continue;
               const ir = inp.getBoundingClientRect();
               const dx = ir.left + ir.width / 2 - lcx;
               const dy = ir.top + ir.height / 2 - lcy;
@@ -172,218 +288,116 @@ async function tagActiveDynamicInputs(page, labels) {
               }
             }
             matched = best;
-            break;
           }
-          cur = cur.parentElement;
+
+          if (!matched) return null;
+          used.add(matched);
+          inputs.push(matched);
         }
 
-        if (!matched) {
-          const lr = labelEl.getBoundingClientRect();
-          const lcx = lr.left + lr.width / 2;
-          const lcy = lr.top + lr.height / 2;
-          let best = null;
-          let bestDist = Infinity;
-          for (const inp of visibleInputs) {
-            if (used.has(inp)) continue;
-            const ir = inp.getBoundingClientRect();
-            const dx = ir.left + ir.width / 2 - lcx;
-            const dy = ir.top + ir.height / 2 - lcy;
-            const d = dx * dx + dy * dy;
-            if (d < bestDist) {
-              bestDist = d;
-              best = inp;
+        return { inputs, submitBtn };
+      };
+
+      const setNativeValue = (input, val) => {
+        input.focus();
+        valueSetter.call(input, val);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        input.dispatchEvent(new Event('blur', { bubbles: true }));
+      };
+
+      // Tunggu tombol Submit pertama tampil setelah klik Start
+      const startDeadline = performance.now() + 15_000;
+      while (performance.now() < startDeadline && !findActiveFieldsAndSubmit()) {
+        await fastYield();
+      }
+
+      const totalRows = allRows.length;
+
+      for (let i = 0; i < totalRows; i++) {
+        handleRecaptchaIfPresent();
+
+        let active = null;
+        const waitFieldsDeadline = performance.now() + 10_000;
+        while (performance.now() < waitFieldsDeadline) {
+          handleRecaptchaIfPresent();
+          active = findActiveFieldsAndSubmit();
+          if (active) break;
+          await fastYield();
+        }
+        if (!active) {
+          throw new Error(`Field aktif tidak ditemukan pada baris ${i + 1}`);
+        }
+
+        const values = allRows[i];
+        for (let f = 0; f < fieldLabels.length; f++) {
+          setNativeValue(active.inputs[f], values[f]);
+        }
+
+        handleRecaptchaIfPresent();
+        const prevSubmit = active.submitBtn;
+        const prevInputs = active.inputs;
+        prevSubmit.click();
+
+        // Sinkronisasi ketat ke round berikutnya (atau layar hasil pada baris ke-50)
+        const submitted = i + 1;
+        const expectedNext = `round ${submitted + 1} of ${totalRows}`;
+        const advanceDeadline = performance.now() + 15_000;
+
+        while (performance.now() < advanceDeadline) {
+          handleRecaptchaIfPresent();
+          const buttons = Array.from(document.querySelectorAll('button')).filter(isVisible);
+
+          if (submitted < totalRows) {
+            const roundUpdated = buttons.some((b) => (b.innerText || '').trim().toLowerCase() === expectedNext);
+            const inputsReset = prevInputs.every((inp) => !isVisible(inp) || inp.value === '');
+            if (roundUpdated || inputsReset) {
+              break;
+            }
+          } else {
+            const hasSubmit = buttons.some((b) => (b.innerText || '').trim().toLowerCase() === 'submit');
+            const bodyTxt = (document.body.innerText || '').toLowerCase();
+            if (!hasSubmit || bodyTxt.includes('your success rate is')) {
+              break;
             }
           }
-          matched = best;
-        }
-
-        if (matched) {
-          used.add(matched);
-          matched.setAttribute('data-ch1-label', lbl);
-          matchedCount++;
+          await fastYield();
         }
       }
 
-      const submitBtn = Array.from(document.querySelectorAll('button')).find(
-        (b) => isVisible(b) && !inPopup(b) && (b.innerText || '').trim().toLowerCase() === 'submit'
-      );
-
-      return matchedCount === targetLabels.length && !!submitBtn;
-    },
-    labels,
-    { timeout: 15_000, polling: 25 }
-  );
-}
-
-/**
- * Menunggu tombol progress berpindah dari "Round N of 50" ke "Round (N+1) of 50",
- * atau layar selesai muncul setelah baris ke-50, sambil menangani pop-up reCAPTCHA jika muncul.
- */
-async function waitForRoundAdvance(page, submittedRowNumber, totalRows) {
-  const nextRound = submittedRowNumber + 1;
-  const deadline = Date.now() + 15_000;
-
-  while (Date.now() < deadline) {
-    await handleRecaptchaPopupIfPresent(page);
-
-    const advanced = await page.evaluate(
-      ({ submitted, next, total }) => {
-        const isVisible = (el) => {
-          if (!el) return false;
-          const s = window.getComputedStyle(el);
-          if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) return false;
-          const r = el.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
-        };
-        const buttons = Array.from(document.querySelectorAll('button')).filter(isVisible);
-
-        if (submitted < total) {
-          const expected = `round ${next} of ${total}`;
-          if (buttons.some((b) => (b.innerText || '').trim().toLowerCase() === expected)) return true;
-          const legacy = `round ${submitted}`;
-          if (buttons.some((b) => (b.innerText || '').trim().toLowerCase() === legacy)) return true;
-          return false;
+      // Tunggu teks skor akhir "Your success rate is 100% (350 out of 350 fields) in X seconds" muncul
+      const endDeadline = performance.now() + 10_000;
+      let scoreLine = '';
+      while (performance.now() < endDeadline) {
+        handleRecaptchaIfPresent();
+        const txt = document.body.innerText || '';
+        const match = txt.match(/Your success rate is[^\n]+/i);
+        if (match) {
+          scoreLine = match[0].trim();
+          break;
         }
+        await sleep(30);
+      }
 
-        const hasSubmit = buttons.some((b) => (b.innerText || '').trim().toLowerCase() === 'submit');
-        if (!hasSubmit) return true;
-        const bodyTxt = (document.body.innerText || '').toLowerCase();
-        return (
-          bodyTxt.includes('success rate') ||
-          bodyTxt.includes('congrat') ||
-          bodyTxt.includes('certificate') ||
-          bodyTxt.includes('try again')
-        );
-      },
-      { submitted: submittedRowNumber, next: nextRound, total: totalRows }
-    );
+      return {
+        recaptchaHandled,
+        scoreLine,
+        resultText: (document.body.innerText || '').slice(0, 1200)
+      };
+    },
+    { allRows: rows, fieldLabels: labels }
+  );
 
-    if (advanced) {
-      await handleRecaptchaPopupIfPresent(page);
-      return;
-    }
+  const elapsedSec = ((performance.now() - t0) / 1000).toFixed(3);
+  console.log('======================================================================');
+  console.log(`[Challenge01-JS] Wall-clock: ${elapsedSec} s | reCAPTCHA ditangani: ${summary.recaptchaHandled}x`);
+  console.log(`[Challenge01-JS] WEBSITE SCORE: ${summary.scoreLine}`);
+  console.log('======================================================================');
 
-    await new Promise((r) => setTimeout(r, 25));
-  }
-
-  throw new Error(`Timeout menunggu perpindahan round setelah baris ke-${submittedRowNumber}`);
-}
-
-async function ensureLoggedInAndStart(page) {
-  const submitVisible = page.locator('button:visible').filter({ hasText: /^Submit$/i });
-  const startBtn = page.locator('button:visible').filter({ hasText: /^Start$/i });
-  const signUpOrLoginBtn = page.locator('button:visible').filter({ hasText: /^SIGN UP OR LOGIN$/i });
-
-  await expect(startBtn.or(submitVisible).first()).toBeVisible({ timeout: 20_000 });
-  if ((await submitVisible.count()) > 0) return;
-
-  // Auto-login jika kredensial tersedia
-  if ((await signUpOrLoginBtn.count()) > 0 && LOGIN_EMAIL && LOGIN_PASSWORD) {
-    await signUpOrLoginBtn.first().click();
-    await submitLoginModal(page);
-  }
-
-  // Klik Start
-  await startBtn.first().click();
-
-  // Cek apakah langsung mulai (Submit tampil) atau muncul modal Sign up / OR LOGIN
-  const orLoginBtn = page.locator('button:visible').filter({ hasText: /^OR LOGIN$/i });
-  const loginBtn = page.locator('button:visible').filter({ hasText: /^LOG IN$/i });
-
-  try {
-    await submitVisible.or(orLoginBtn).or(loginBtn).first().waitFor({ state: 'visible', timeout: 4_000 });
-  } catch {
-    // lanjut cek kondisi
-  }
-
-  if ((await submitVisible.count()) === 0 && ((await orLoginBtn.count()) > 0 || (await loginBtn.count()) > 0)) {
-    if (LOGIN_EMAIL && LOGIN_PASSWORD) {
-      await submitLoginModal(page);
-    } else {
-      console.log('======================================================================');
-      console.log('[Challenge01-JS] Website membutuhkan Login/Sign Up sebelum timer Start berjalan.');
-      console.log('[Challenge01-JS] Silakan login di jendela Chrome yang terbuka (batas tunggu 3 menit).');
-      console.log('[Challenge01-JS] Atau set env var CH01_EMAIL & CH01_PASSWORD untuk login otomatis.');
-      console.log('======================================================================');
-
-      await page.waitForFunction(
-        () => {
-          const isVisible = (el) => {
-            if (!el) return false;
-            const s = window.getComputedStyle(el);
-            if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) return false;
-            const r = el.getBoundingClientRect();
-            return r.width > 0 && r.height > 0;
-          };
-          const texts = Array.from(document.querySelectorAll('button'))
-            .filter(isVisible)
-            .map((b) => (b.innerText || '').trim().toLowerCase());
-          if (texts.includes('submit')) return true;
-          return !texts.includes('sign up or login') && !texts.includes('or login') && !texts.includes('log in') && !texts.includes('sign up');
-        },
-        { timeout: 3 * 60 * 1000, polling: 200 }
-      );
-    }
-
-    if ((await submitVisible.count()) === 0) {
-      await startBtn.first().click();
-    }
-  }
-
-  await expect(submitVisible.first()).toBeVisible({ timeout: 20_000 });
-  console.log('[Challenge01-JS] Challenge dimulai! Timer aktif, memproses 50 baris data...');
-}
-
-async function submitLoginModal(page) {
-  const orLoginBtn = page.locator('button:visible').filter({ hasText: /^OR LOGIN$/i });
-  if ((await orLoginBtn.count()) > 0) {
-    await orLoginBtn.first().click();
-  }
-  const loginBtn = page.locator('button:visible').filter({ hasText: /^LOG IN$/i }).first();
-  await expect(loginBtn).toBeVisible({ timeout: 10_000 });
-
-  await page.locator('input[type="email"]:visible').first().fill(LOGIN_EMAIL);
-  await page.locator('input[type="password"]:visible').first().fill(LOGIN_PASSWORD);
-  await loginBtn.click();
-
-  await expect(loginBtn).toBeHidden({ timeout: 15_000 });
-}
-
-test('Challenge 01 - Dynamic Form Automation (50 rows)', async ({ page }) => {
-  const rows = readChallengeExcel(EXCEL_PATH);
-  expect(rows.length).toBeGreaterThan(0);
-  console.log(`[Challenge01-JS] Berhasil membaca ${rows.length} baris dari ${EXCEL_PATH}`);
-
-  await page.goto(TARGET_URL, { waitUntil: 'domcontentloaded' });
-  await ensureLoggedInAndStart(page);
-
-  const labels = FIELD_DEFINITIONS.map((f) => f.label);
-
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i];
-    const rowNum = i + 1;
-
-    await handleRecaptchaPopupIfPresent(page);
-    await tagActiveDynamicInputs(page, labels);
-
-    // Isi ketujuh field menggunakan Playwright locator.fill() yang sangat cepat & memicu event native
-    for (const field of FIELD_DEFINITIONS) {
-      const value = row[field.column] ?? '';
-      const input = page.locator(`input[data-ch1-label="${field.label}"]:visible`).first();
-      await input.fill(value);
-    }
-
-    await handleRecaptchaPopupIfPresent(page);
-    const submitBtn = page.locator('button:visible').filter({ hasText: /^Submit$/i }).first();
-    await submitBtn.click();
-
-    await waitForRoundAdvance(page, rowNum, rows.length);
-  }
-
-  console.log(`[Challenge01-JS] Selesai memproses seluruh ${rows.length} baris data!`);
+  expect(summary.scoreLine).toMatch(/100\s*%/i);
 
   if (KEEP_OPEN) {
-    console.log('[Challenge01-JS] Browser dibiarkan terbuka untuk screenshot. Tutup tab/jendela Chrome jika sudah selesai.');
+    console.log('[Challenge01-JS] Browser dibiarkan terbuka untuk screenshot. Tutup Chrome jika sudah selesai.');
     try {
       await page.waitForEvent('close', { timeout: 0 });
     } catch {

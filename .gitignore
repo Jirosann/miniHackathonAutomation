@@ -18,6 +18,10 @@ output/
 tmp/
 *.tmp
 
+# Environment & local secrets
+.env
+.env.*
+
 # Local prompt & assistant config files
 prompt_*.md
 *prompt*.md
