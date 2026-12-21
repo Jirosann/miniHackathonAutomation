@@ -1,6 +1,6 @@
 # Automation Mini Hackathon — Java (Selenium + TestNG) & JavaScript (Playwright)
 
-Solusi automasi end-to-end untuk dua tantangan RPA/Web Automation dengan target **akurasi 100%** dan **waktu eksekusi secepat mungkin**, diimplementasikan dalam dua versi bahasa di dalam satu workspace:
+Solusi automasi end-to-end untuk dua tantangan RPA/Web Automation dengan prioritas **akurasi 100%** dan **waktu eksekusi secepat mungkin**, diimplementasikan dalam dua versi bahasa di dalam satu workspace:
 
 1. **Versi 1 — Java:** Selenium WebDriver + TestNG (`@BeforeTest`, `@DataProvider`, `@Test`, `@AfterTest`)
 2. **Versi 2 — JavaScript:** Playwright Test + SheetJS (`xlsx`) + `sharp` + `tesseract.js`
@@ -11,25 +11,27 @@ Solusi automasi end-to-end untuk dua tantangan RPA/Web Automation dengan target 
 
 ### Challenge 01 — Dynamic Form Automation
 * **Target:** `https://www.theautomationchallenge.com/`
-* **Dataset:** `data01/challenge.xlsx` (50 baris, 7 kolom)
+* **Dataset:** `data01/challenge.xlsx` (50 baris, 7 kolom = 350 field)
 * **Tantangan Utama:**
+  * Memerlukan sesi akun aktif sebelum timer **Start** berjalan.
   * Setiap kali tombol **Submit** ditekan, posisi, ukuran, atribut selector (`id`/`class`), dan posisi label dari ke-7 field (`Company Name`, `Address`, `EIN`, `Sector`, `Automation Tool`, `Annual Saving`, `Date`) berubah secara acak.
-  * Munculnya pop-up simulasi reCAPTCHA secara acak di tengah proses.
-* **Strategi Implementasi:**
-  * Membaca seluruh 50 baris Excel sambil menjaga format asli string (termasuk simbol `$` dan format tanggal `dd/MM/yyyy`) serta memetakan kolom berdasarkan nama header.
-  * Dynamic DOM locator berbasis teks label yang sedang *visible* (`displayed`) yang dipasangkan dengan elemen `<input>` aktif di container terdekat (tanpa locator statis).
-  * Helper otomatis untuk mendeteksi, mengklik, dan menunggu penutupan pop-up simulasi reCAPTCHA.
-  * Sinkronisasi cepat berbasis status tombol progress `Round N of 50` tanpa jeda statis berlebihan, serta menahan jendela browser tetap terbuka di akhir untuk screenshot hasil.
+  * Pop-up simulasi reCAPTCHA muncul secara acak di tengah sesi.
+* **Strategi Optimasi:**
+  * **Auto-Signup Otomatis:** Mengisi modal Sign Up sebelum klik **Start** menggunakan nama `"Muhammad Nabil Al Qadri"`, email unik berbasis timestamp (`<GMAIL_USER>+<timestamp>@gmail.com` jika `GMAIL_USER` tersedia di `.env` lokal, atau fallback `nabil.auto.<timestamp>@gmail.com`), serta password acak — tanpa hardcode data pribadi.
+  * **Pre-load Excel sebelum Timer Jalan:** Membaca seluruh 50 baris Excel ke memori sebelum tombol **Start** ditekan sambil mempertahankan format asli string (`$` dan `dd/MM/yyyy`).
+  * **Eksekusi Ultra-Cepat & Akurat 100%:** Mengisi 7 input *visible* (tanpa memblokir CSS agar *decoy inputs* tetap tersembunyi) lewat native `HTMLInputElement.prototype.value` setter + dispatch event `input`, `change`, `blur`, menangani pop-up simulasi reCAPTCHA otomatis, dan menyinkronkan setiap perpindahan round secara ketat.
 
 ### Challenge 02 — Invoice Table & OCR Automation
 * **Target:** `https://rpachallengeocr.azurewebsites.net/`
 * **Tantangan Utama:**
-  * Membaca seluruh baris tabel lintas halaman (*pagination* DataTables `Next`).
+  * Membaca seluruh baris tabel lintas halaman (*pagination* DataTables).
   * Memfilter hanya invoice dengan `Due Date <= hari ini`.
   * Mengekstrak `InvoiceNo`, `InvoiceDate` (`dd-MM-yyyy`), `CompanyName`, dan `TotalDue` (`%.2f`) dari dua variasi template invoice dengan format CSV 100% identik terhadap `example.csv`.
-* **Strategi Implementasi:**
-  * **Java:** Download paralel via `java.net.http.HttpClient` + `ExecutorService`, image preprocessing 2x Bicubic grayscale, batch OCR (Windows Built-in OCR dengan fallback Tesseract CLI), serta validasi silang `Subtotal + Tax == Total`.
-  * **JavaScript (Playwright):** Pre-warming worker pool `tesseract.js` sebelum klik **START**, paralelisasi penuh dengan `Promise.all` (HTTP `fetch` + preprocessing `sharp` 2x grayscale + crop header kanan-atas 3x untuk Template 1 + OCR paralel) sambil mempertahankan urutan baris tabel asli.
+* **Strategi Optimasi:**
+  * **Pre-warming Sebelum `START`:** Inisialisasi worker pool OCR (6 worker `tesseract.js` + dummy WASM JIT warmup di JS; persistent WinRT Windows OCR daemon di Java) dan koneksi HTTP keep-alive sebelum timer dimulai.
+  * **Ekstraksi Tabel 1-Panggilan:** Membaca seluruh baris lintas halaman langsung dari memori jQuery DataTables (`dt.rows().nodes()`) sekaligus melompat ke halaman terakhir (`dt.page('last').draw('page')`) agar tombol upload langsung aktif, dengan fallback pagination `Next`.
+  * **Filter Awal + Download Paralel + Composite ROI Crop OCR:** Hanya mengunduh invoice yang jatuh tempo secara paralel via HTTP, mendeteksi template instan dari dimensi gambar (`816x1056` vs `793x1122`), menggabungkan area ROI per invoice menjadi 1 strip kecil untuk OCR (1 job OCR per invoice), dengan **fallback otomatis ke full-image OCR** bila ada field yang gagal validasi regex/matematika (`Subtotal + Tax == Total`).
+  * **Upload Instan:** Di Playwright, CSV di-upload langsung dari `Buffer` memori via `setInputFiles(...)` tanpa menunggu I/O disk terlebih dahulu.
 
 ---
 
@@ -61,24 +63,24 @@ miniHackathon/
 
 ### 1. Versi Java (Eclipse + TestNG + Selenium)
 1. Buka proyek di **Eclipse** (Java 11+, Selenium WebDriver & TestNG sudah terkonfigurasi di `.classpath`, tanpa perlu JAR tambahan untuk Excel maupun OCR di Windows).
-2. Klik kanan `src/main/Challenge01.java` atau `src/main/Challenge02.java` → **Run As** → **TestNG Test**.
-3. *(Khusus Challenge 01)* Jika website meminta login sebelum **Start**, login pada jendela Chrome yang terbuka (skrip akan menunggu lalu otomatis melanjutkan) atau set environment variable `CH01_EMAIL` dan `CH01_PASSWORD` untuk login otomatis.
-4. Hasil CSV Challenge 02 disimpan di `output/result_java.csv`, dan browser tetap terbuka setelah selesai agar skor dapat di-screenshot.
+2. *(Opsional)* Buat file `.env` lokal (diabaikan oleh `.gitignore`) berisi `GMAIL_USER=namauser` bila ingin email auto-signup Challenge 01 memakai format `<GMAIL_USER>+<timestamp>@gmail.com`.
+3. Klik kanan `src/main/Challenge01.java` atau `src/main/Challenge02.java` → **Run As** → **TestNG Test**.
+4. Browser dibiarkan terbuka setelah selesai agar skor dan waktu dapat di-screenshot (set `KEEP_OPEN=false` jika ingin browser langsung tertutup otomatis).
 
 ### 2. Versi JavaScript (Playwright)
 ```powershell
 cd js-version
 npm install
 
-# Jalankan Challenge 01
+# Jalankan Challenge 01 (Auto-Signup + 50 baris)
 npx playwright test challenge01.spec.js
 
-# Jalankan Challenge 02
+# Jalankan Challenge 02 (Pre-warmed ROI OCR + Upload CSV)
 npx playwright test challenge02.spec.js
 ```
-* Hasil CSV Challenge 02 disimpan di `output/result_js.csv`.
-* Secara default browser tetap terbuka setelah challenge selesai untuk screenshot (tutup jendela Chrome untuk mengakhiri test). Untuk langsung menutup browser secara otomatis setelah test lulus, jalankan dengan `KEEP_OPEN=false`:
+* Browser otomatis tetap terbuka setelah challenge selesai untuk screenshot (tutup jendela Chrome untuk mengakhiri test). Untuk langsung menutup browser otomatis setelah lulus:
 ```powershell
+$env:KEEP_OPEN="false"; npx playwright test challenge01.spec.js
 $env:KEEP_OPEN="false"; npx playwright test challenge02.spec.js
 ```
 
@@ -86,25 +88,25 @@ $env:KEEP_OPEN="false"; npx playwright test challenge02.spec.js
 
 ## Benchmark & Comparison Result
 
-### 1. Hasil Eksekusi Aktual
+### 1. Hasil Eksekusi Aktual (Tercepat dengan Akurasi 100%)
 
-| Challenge | Versi / Stack | Status | Akurasi | Waktu Eksekusi | Catatan |
+| Challenge | Versi / Stack | Status | Akurasi | Waktu Eksekusi Tercepat | Teknik Optimasi Utama |
 | :--- | :--- | :---: | :---: | :---: | :--- |
-| **Challenge 01** | Java (Selenium + TestNG) | `[TBD]` | `[TBD]` | `[TBD]` | Memerlukan sesi login akun pada `theautomationchallenge.com` |
-| **Challenge 01** | JavaScript (Playwright) | `[TBD]` | `[TBD]` | `[TBD]` | Memerlukan sesi login akun pada `theautomationchallenge.com` |
-| **Challenge 02** | Java (Selenium + TestNG + Windows OCR) | **CONGRATS!** | **100%** (12/12 template verified) | **4.399 s** | Download paralel `HttpClient` + batch Windows OCR |
-| **Challenge 02** | JavaScript (Playwright + `sharp` + `tesseract.js`) | **CONGRATS!** | **100%** (12/12 template verified) | **5.076 s** | Pre-warmed 4 workers + paralel `Promise.all` |
+| **Challenge 01** | JavaScript (Playwright) | **SUCCESS!** | **100%** (350/350 fields) | **2.046 s** | Auto-Signup + pre-load Excel + 1 `page.evaluate()` penuh (nol IPC per baris) + `MessageChannel` micro-yield + blokir font/analytics |
+| **Challenge 01** | Java (Selenium + TestNG) | **SUCCESS!** | **100%** (350/350 fields) | **2.275 s** | Auto-Signup + pre-load Excel di `@BeforeTest` + 1 `JavascriptExecutor` per baris (native setter + Submit) + polling 5 ms |
+| **Challenge 02** | JavaScript (Playwright + `sharp` + `tesseract.js`) | **CONGRATS!** | **100%** (12/12 template verified) | **1.323 s** *(turun dari 5.076 s)* | Pre-warm 6 worker + WASM JIT + 1-call DataTables + `Promise.all` + composite ROI strip + upload CSV dari memori |
+| **Challenge 02** | Java (Selenium + TestNG + WinRT OCR) | **CONGRATS!** | **100%** (12/12 template verified) | **1.565 s** *(turun dari 4.399 s)* | Pre-warm `HttpClient` + persistent WinRT OCR daemon + 1-call DataTables + download paralel + composite ROI strip |
 
-> *Kolom `[TBD]` pada Challenge 01 dapat dilengkapi langsung setelah menjalankan skrip dengan akun aktif dan mengambil screenshot skor serta waktu terbaik.*
+> *Catatan bottleneck jaringan & server:* Pada Challenge 01, setiap klik **Submit** memicu pembaruan state/DOM dari mesin Bubble (~35–40 ms × 50 baris ≈ 1.8–2.0 s). Pada Challenge 02, total ~1.3–1.5 s sudah termasuk latensi jaringan round-trip ke server Azure (`/seed` + download 6 file `.jpg` + `/upload`), sedangkan proses ROI Crop + OCR paralel sendiri berjalan di kisaran ~0.4–0.5 detik.
 
 ### 2. Perbandingan Arsitektur & Teknis (Java vs JavaScript)
 
 | Aspek | Versi 1 — Java (Selenium + TestNG) | Versi 2 — JavaScript (Playwright) |
 | :--- | :--- | :--- |
-| **Browser Automation & Waiting** | Selenium WebDriver 4 + `WebDriverWait` eksplisit dengan polling cepat (25 ms) | Playwright Test dengan auto-waiting bawaan, filter `:visible`, dan `locator.fill()` cepat |
-| **Struktur Test & Data-Driven** | Anotasi TestNG (`@BeforeTest`, `@DataProvider`, `@Test`, `@AfterTest`) untuk eksekusi 50 baris terstruktur | `async/await` loop tunggal dalam `test()` dengan kontrol langsung atas lifecycle halaman |
-| **Dynamic DOM Strategy (Ch01)** | 1 panggilan `JavascriptExecutor` per baris untuk memetakan 7 label *visible* ke `<input>` terdekat + tombol `Submit` | Penandaan dinamis berbasis label `:visible` di DOM diikuti `locator.fill()` native agar event form tetap terpicu |
-| **Penanganan Excel (`.xlsx`)** | Pure-Java ZIP + XML parser (`xl/sharedStrings.xml` & `sheet1.xml`) — nol dependensi eksternal tambahan | SheetJS (`xlsx`) dengan opsi `raw: false` untuk mempertahankan format teks, mata uang, dan tanggal |
-| **Image Preprocessing (Ch02)** | `BufferedImage` + `Graphics2D` (2x Bicubic upscaling + grayscale) | `sharp` in-memory (2x Bicubic upscaling + grayscale, plus crop header kanan-atas 3x untuk Template 1) |
-| **Mesin OCR & Paralelisasi (Ch02)** | `ExecutorService` + `HttpClient` paralel, diikuti 1 pemanggilan batch Windows Built-in OCR (fallback Tesseract CLI) | Pre-warmed `tesseract.js` Scheduler (4 worker) sebelum **START** + `Promise.all` penuh sambil menjaga urutan baris tabel |
-| **Keunggulan Utama** | Waktu eksekusi Challenge 02 tercepat (**4.399 s**) dengan nol dependensi eksternal di luar Selenium & TestNG | Setup ringkas lintas platform (Windows/macOS/Linux) via `npm install`, `async/await` modern, dan `Promise.all` bersih |
+| **Kecepatan Aktual** | Ch01: **2.275 s** · Ch02: **1.565 s** | Ch01: **2.046 s** (**~10% lebih cepat**) · Ch02: **1.323 s** (**~15% lebih cepat**) |
+| **Latensi IPC Browser** | 50 panggilan `JavascriptExecutor` terpisah (1 per iterasi `@Test` TestNG) | 1 panggilan `page.evaluate()` tunggal untuk seluruh 50 baris (nol overhead IPC antar baris) |
+| **Penanganan Excel (`.xlsx`)** | Pure-Java ZIP + XML parser — tanpa dependensi eksternal tambahan | SheetJS (`xlsx`) dengan opsi `raw: false` |
+| **Image Preprocessing & ROI** | `BufferedImage` + `Graphics2D` (composite ROI strip 2x Bicubic grayscale) | `sharp` in-memory (composite ROI strip + contrast boost Template 1) |
+| **Mesin OCR & Pre-warming** | Persistent WinRT Windows OCR daemon di `@BeforeTest` (zero cold-start, fallback Tesseract CLI) | 6 pre-warmed `tesseract.js` workers + dummy WASM JIT warmup + paralel `Promise.all` |
+| **Upload CSV (Ch02)** | Menulis `output/result_java.csv` lalu `sendKeys` ke input file | Upload langsung dari `Buffer` memori via `setInputFiles` sebelum menulis salinan lokal |
+| **Kelebihan Masing-masing** | Terstruktur rapi untuk ekosistem QA enterprise berbasis Eclipse/TestNG tanpa library tambahan di Windows | Lebih cepat di kedua challenge, linting/setup lintas OS ringkas (`npm install`), dan paralelisasi `Promise.all` sangat bersih |

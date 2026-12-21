@@ -2,6 +2,10 @@ package main;
 
 import java.io.File;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -13,7 +17,6 @@ import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 
 import org.openqa.selenium.JavascriptExecutor;
-import org.openqa.selenium.StaleElementReferenceException;
 import org.openqa.selenium.WebDriver;
 import org.openqa.selenium.WebElement;
 import org.openqa.selenium.chrome.ChromeDriver;
@@ -31,24 +34,20 @@ import org.w3c.dom.NodeList;
 /**
  * Challenge 01: The Automation Challenge (https://www.theautomationchallenge.com/)
  *
- * Fitur utama:
- * - Membaca seluruh 50 baris dari data01/challenge.xlsx tanpa library eksternal tambahan
- *   (pure Java ZIP + XML parser) dengan akurasi format string 100%.
- * - Locator dinamis berbasis teks label yang sedang visible (tahan terhadap perubahan posisi,
- *   ukuran, id/class, dan layout acak di setiap klik Submit).
- * - Penanganan otomatis pop-up simulasi reCAPTCHA yang muncul acak di tengah proses.
- * - Sinkronisasi berbasis perubahan state Round (tanpa Thread.sleep berlebihan).
+ * Fitur & Optimasi Kecepatan:
+ * - Auto-Signup otomatis sebelum klik Start menggunakan email unik berbasis timestamp
+ *   (membaca GMAIL_USER dari .env lokal jika tersedia, tanpa hardcode data pribadi).
+ * - Pre-load seluruh 50 baris dari data01/challenge.xlsx ke memori sebelum timer jalan
+ *   (pure Java ZIP + XML parser, akurasi format 100% tanpa library eksternal).
+ * - Satu eksekusi JavascriptExecutor per baris untuk memetakan 7 label visible -> input aktif,
+ *   mengisi nilai lewat native HTMLInputElement setter + event input/change/blur, dan klik Submit.
+ * - Penanganan otomatis pop-up simulasi reCAPTCHA serta sinkronisasi perubahan Round.
  */
 public class Challenge01 {
 
 	private static final String TARGET_URL = "https://www.theautomationchallenge.com/";
 	private static final String EXCEL_PATH = "C:\\Users\\ASUS\\eclipse-workspace\\miniHackathon\\data01\\challenge.xlsx";
-
-	// Opsional: isi kredensial akun theautomationchallenge.com Anda di sini atau lewat env var
-	// CH01_EMAIL & CH01_PASSWORD agar login otomatis sebelum klik Start.
-	// Jika kosong, skrip akan menunggu Anda login secara manual di browser Chrome lalu otomatis jalan.
-	private static final String LOGIN_EMAIL = System.getenv("CH01_EMAIL") != null ? System.getenv("CH01_EMAIL") : "";
-	private static final String LOGIN_PASSWORD = System.getenv("CH01_PASSWORD") != null ? System.getenv("CH01_PASSWORD") : "";
+	private static final String ENV_PATH = "C:\\Users\\ASUS\\eclipse-workspace\\miniHackathon\\.env";
 
 	private static final String[] FIELD_LABELS = {
 		"Company Name",
@@ -60,112 +59,134 @@ public class Challenge01 {
 		"Date"
 	};
 
-	// JS dinamis: mencari 7 input yang sedang visible berdasarkan teks label visible-nya
-	// (prioritas: container .Group terkecil yang memuat tepat 1 input visible, fallback: jarak terdekat),
-	// sekaligus menemukan tombol Submit yang sedang visible dalam 1 kali eksekusi JS.
-	private static final String JS_FIND_ACTIVE_FIELDS_AND_SUBMIT =
+	// Satu eksekusi JS per baris: temukan 7 input visible berdasarkan label visible -> set value via native setter
+	// + dispatch input/change/blur -> klik Submit (mengurangi 9 round-trip WebDriver menjadi 1 panggilan!)
+	private static final String JS_FILL_AND_SUBMIT_ROW =
 		"const labels = arguments[0];" +
+		"const values = arguments[1];" +
 		"const isVisible = (el) => {" +
 		"  if (!el) return false;" +
-		"  const style = window.getComputedStyle(el);" +
-		"  if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) return false;" +
+		"  const s = window.getComputedStyle(el);" +
+		"  if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) return false;" +
 		"  const r = el.getBoundingClientRect();" +
 		"  return r.width > 0 && r.height > 0;" +
 		"};" +
 		"const inPopup = (el) => !!el.closest('.Popup');" +
-		"const visibleInputs = Array.from(document.querySelectorAll('input')).filter(i => " +
-		"  isVisible(i) && !inPopup(i) && i.type !== 'password' && i.type !== 'email' && i.type !== 'hidden' && i.type !== 'checkbox'" +
+		"const presBtn = Array.from(document.querySelectorAll('button')).find(" +
+		"  b => isVisible(b) && (b.textContent || '').trim().toLowerCase() === 'presentation'" +
 		");" +
-		"const visibleContents = Array.from(document.querySelectorAll('div.content, label')).filter(el => isVisible(el) && !inPopup(el));" +
-		"const usedInputs = new Set();" +
-		"const result = [];" +
+		"if (presBtn) { presBtn.click(); }" +
+		"const visibleInputs = Array.from(document.querySelectorAll('input')).filter(i => " +
+		"  isVisible(i) && !inPopup(i) && !i.disabled && i.type !== 'password' && i.type !== 'email' && i.type !== 'hidden' && i.type !== 'checkbox'" +
+		");" +
+		"const visibleLabels = Array.from(document.querySelectorAll('div.content, label')).filter(el => isVisible(el) && !inPopup(el));" +
+		"const submitBtn = Array.from(document.querySelectorAll('button')).find(" +
+		"  b => isVisible(b) && !inPopup(b) && (b.innerText || '').trim().toLowerCase() === 'submit'" +
+		") || null;" +
+		"if (!submitBtn || visibleInputs.length < labels.length) return 'WAIT';" +
+		"const used = new Set();" +
+		"const matchedInputs = [];" +
 		"for (const lbl of labels) {" +
-		"  const labelEl = visibleContents.find(el => (el.textContent || '').trim() === lbl);" +
+		"  const labelEl = visibleLabels.find(el => (el.textContent || '').trim() === lbl);" +
+		"  if (!labelEl) return 'WAIT';" +
 		"  let matched = null;" +
-		"  if (labelEl) {" +
-		"    let cur = labelEl.parentElement;" +
-		"    for (let depth = 0; depth < 6 && cur; depth++) {" +
-		"      const inside = visibleInputs.filter(i => cur.contains(i) && !usedInputs.has(i));" +
-		"      if (inside.length === 1) { matched = inside[0]; break; }" +
-		"      if (inside.length > 1) {" +
-		"        const lr = labelEl.getBoundingClientRect();" +
-		"        const lcx = lr.left + lr.width / 2, lcy = lr.top + lr.height / 2;" +
-		"        let best = null, bestDist = Infinity;" +
-		"        for (const inp of inside) {" +
-		"          const ir = inp.getBoundingClientRect();" +
-		"          const dx = (ir.left + ir.width / 2) - lcx;" +
-		"          const dy = (ir.top + ir.height / 2) - lcy;" +
-		"          const d = dx * dx + dy * dy;" +
-		"          if (d < bestDist) { bestDist = d; best = inp; }" +
-		"        }" +
-		"        matched = best; break;" +
-		"      }" +
-		"      cur = cur.parentElement;" +
-		"    }" +
-		"    if (!matched) {" +
+		"  let cur = labelEl.parentElement;" +
+		"  for (let depth = 0; depth < 6 && cur; depth++) {" +
+		"    const inside = visibleInputs.filter(i => cur.contains(i) && !used.has(i));" +
+		"    if (inside.length === 1) { matched = inside[0]; break; }" +
+		"    if (inside.length > 1) {" +
 		"      const lr = labelEl.getBoundingClientRect();" +
 		"      const lcx = lr.left + lr.width / 2, lcy = lr.top + lr.height / 2;" +
 		"      let best = null, bestDist = Infinity;" +
-		"      for (const inp of visibleInputs) {" +
-		"        if (usedInputs.has(inp)) continue;" +
+		"      for (const inp of inside) {" +
 		"        const ir = inp.getBoundingClientRect();" +
 		"        const dx = (ir.left + ir.width / 2) - lcx;" +
 		"        const dy = (ir.top + ir.height / 2) - lcy;" +
 		"        const d = dx * dx + dy * dy;" +
 		"        if (d < bestDist) { bestDist = d; best = inp; }" +
 		"      }" +
-		"      matched = best;" +
+		"      matched = best; break;" +
 		"    }" +
+		"    cur = cur.parentElement;" +
 		"  }" +
-		"  if (matched) usedInputs.add(matched);" +
-		"  result.push(matched);" +
+		"  if (!matched) {" +
+		"    const lr = labelEl.getBoundingClientRect();" +
+		"    const lcx = lr.left + lr.width / 2, lcy = lr.top + lr.height / 2;" +
+		"    let best = null, bestDist = Infinity;" +
+		"    for (const inp of visibleInputs) {" +
+		"      if (used.has(inp)) continue;" +
+		"      const ir = inp.getBoundingClientRect();" +
+		"      const dx = (ir.left + ir.width / 2) - lcx;" +
+		"      const dy = (ir.top + ir.height / 2) - lcy;" +
+		"      const d = dx * dx + dy * dy;" +
+		"      if (d < bestDist) { bestDist = d; best = inp; }" +
+		"    }" +
+		"    matched = best;" +
+		"  }" +
+		"  if (!matched) return 'WAIT';" +
+		"  used.add(matched);" +
+		"  matchedInputs.push(matched);" +
 		"}" +
-		"const submitBtn = Array.from(document.querySelectorAll('button')).find(b => isVisible(b) && !inPopup(b) && (b.innerText || '').trim().toLowerCase() === 'submit') || null;" +
-		"result.push(submitBtn);" +
-		"return result;";
+		"const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;" +
+		"for (let i = 0; i < matchedInputs.length; i++) {" +
+		"  const inp = matchedInputs[i];" +
+		"  inp.focus();" +
+		"  valueSetter.call(inp, values[i]);" +
+		"  inp.dispatchEvent(new Event('input', { bubbles: true }));" +
+		"  inp.dispatchEvent(new Event('change', { bubbles: true }));" +
+		"  inp.dispatchEvent(new Event('blur', { bubbles: true }));" +
+		"}" +
+		"submitBtn.click();" +
+		"return 'SUBMITTED';";
 
 	private WebDriver driver;
 	private JavascriptExecutor js;
 	private WebDriverWait wait;
+	private Object[][] cachedRows;
 	private int completedRows = 0;
+	private long startNano;
 
 	@BeforeTest
-	public void beforeTest() {
+	public void beforeTest() throws Exception {
+		// 1. Pre-load seluruh 50 baris Excel ke memori sebelum browser membuka situs & sebelum timer jalan
+		cachedRows = loadExcelData();
+		System.out.println("[Challenge01-Java] Pre-loaded " + cachedRows.length + " baris dari " + EXCEL_PATH);
+
 		ChromeOptions options = new ChromeOptions();
 		options.addArguments("--start-maximized");
 		options.addArguments("--disable-notifications");
 
 		driver = new ChromeDriver(options);
 		js = (JavascriptExecutor) driver;
-		wait = new WebDriverWait(driver, Duration.ofSeconds(20));
+		wait = new WebDriverWait(driver, Duration.ofSeconds(20), Duration.ofMillis(25));
 
 		driver.get(TARGET_URL);
 
-		// Tunggu halaman Bubble selesai render tombol Start
+		// Tunggu halaman siap
 		wait.until(d -> findVisibleButtonByText("Start") != null || findVisibleButtonByText("Submit") != null);
 
-		// Pastikan sudah login jika website memunculkan modal SIGN UP / LOGIN saat klik Start
-		ensureLoggedInAndStartChallenge();
+		// 2. Auto-Signup akun sementara unik SEBELUM klik Start
+		performAutoSignupIfNeeded();
+
+		// 3. Klik Start via JS (agar kursor tidak hover di atas tombol Round/Reset)
+		if (findVisibleButtonByText("Submit") == null) {
+			WebElement startBtn = wait.until(d -> findVisibleButtonByText("Start"));
+			startNano = System.nanoTime();
+			js.executeScript("arguments[0].click();", startBtn);
+		} else {
+			startNano = System.nanoTime();
+		}
+
+		wait.until(d -> findVisibleButtonByText("Submit") != null);
+		System.out.println("[Challenge01-Java] Challenge dimulai! Memproses 50 baris...");
 	}
 
 	@DataProvider(name = "formData")
 	public Object[][] dp() throws Exception {
-		List<Map<String, String>> rows = readXlsxAsMaps(EXCEL_PATH);
-		Assert.assertFalse(rows.isEmpty(), "Data Excel kosong: " + EXCEL_PATH);
-
-		Object[][] data = new Object[rows.size()][7];
-		for (int i = 0; i < rows.size(); i++) {
-			Map<String, String> r = rows.get(i);
-			data[i][0] = getVal(r, "company_name");
-			data[i][1] = getVal(r, "company_address");
-			data[i][2] = getVal(r, "employer_identification_number");
-			data[i][3] = getVal(r, "sector");
-			data[i][4] = getVal(r, "automation_tool");
-			data[i][5] = getVal(r, "annual_automation_saving");
-			data[i][6] = getVal(r, "date_of_first_project");
+		if (cachedRows == null) {
+			cachedRows = loadExcelData();
 		}
-		System.out.println("[Challenge01] Berhasil membaca " + data.length + " baris data dari Excel.");
-		return data;
+		return cachedRows;
 	}
 
 	@Test(dataProvider = "formData")
@@ -189,169 +210,130 @@ public class Challenge01 {
 			date
 		};
 
-		// Cek & tutup simulasi pop-up reCAPTCHA jika muncul sebelum pengisian
-		handleRecaptchaPopupIfPresent();
+		// Isi 7 field + klik Submit dalam 1 panggilan JS (handle reCAPTCHA tanpa blocking animasi)
+		WebDriverWait rowWait = new WebDriverWait(driver, Duration.ofSeconds(15), Duration.ofMillis(5));
+		rowWait.until(d -> "SUBMITTED".equals(
+				js.executeScript(JS_FILL_AND_SUBMIT_ROW, (Object) FIELD_LABELS, (Object) values)));
 
-		// Retry ringan bila DOM berubah tepat saat pencarian elemen
-		for (int attempt = 0; attempt < 3; attempt++) {
-			try {
-				handleRecaptchaPopupIfPresent();
-
-				List<WebElement> elements = wait.until(d -> {
-					handleRecaptchaPopupIfPresent();
-					@SuppressWarnings("unchecked")
-					List<WebElement> found = (List<WebElement>) js.executeScript(
-							JS_FIND_ACTIVE_FIELDS_AND_SUBMIT, (Object) FIELD_LABELS);
-					if (found == null || found.size() != 8) {
-						return null;
-					}
-					for (WebElement el : found) {
-						if (el == null) {
-							return null;
-						}
-					}
-					return found;
-				});
-
-				// Isi ketujuh field sesuai urutan FIELD_LABELS
-				for (int i = 0; i < FIELD_LABELS.length; i++) {
-					WebElement input = elements.get(i);
-					String existing = input.getAttribute("value");
-					if (existing != null && !existing.isEmpty()) {
-						input.clear();
-					}
-					input.sendKeys(values[i]);
-				}
-
-				// Pastikan pop-up reCAPTCHA tidak menutupi tombol Submit
-				handleRecaptchaPopupIfPresent();
-
-				WebElement submitBtn = elements.get(7);
-				submitBtn.click();
-
-				// Tunggu proses submit selesai (Round bertambah / Congrats muncul / reCAPTCHA muncul lalu ditutup)
-				waitForRoundAdvance(targetRound);
-				completedRows = targetRound;
-				return;
-
-			} catch (StaleElementReferenceException e) {
-				if (attempt == 2) {
-					throw e;
-				}
-			}
-		}
+		waitForRoundAdvance(targetRound);
+		completedRows = targetRound;
 	}
 
 	@AfterTest
 	public void afterTest() {
-		System.out.println("[Challenge01] Selesai memproses " + completedRows + " baris data.");
-		System.out.println("[Challenge01] Browser sengaja dibiarkan terbuka agar skor dan waktu dapat di-screenshot.");
-		// Tidak memanggil driver.quit() sesuai spesifikasi agar hasil bisa dilihat & di-screenshot
+		double elapsedSec = (System.nanoTime() - startNano) / 1_000_000_000.0;
+		String resultSnippet = waitAndReadCompletionSummary();
+		System.out.println("======================================================================");
+		System.out.println(String.format("[Challenge01-Java] Selesai %d baris dalam %.3f s",
+				completedRows, elapsedSec));
+		System.out.println("[Challenge01-Java] Ringkasan layar hasil:\n" + resultSnippet);
+		System.out.println("======================================================================");
+		if ("false".equalsIgnoreCase(System.getenv("KEEP_OPEN"))) {
+			if (driver != null) {
+				driver.quit();
+			}
+		} else {
+			System.out.println("[Challenge01-Java] Browser sengaja dibiarkan terbuka agar skor dan waktu dapat di-screenshot.");
+		}
 	}
 
 	// =========================================================================
-	// Helper: Login & Start Challenge
+	// Auto-Signup (Tanpa Hardcode Data Pribadi)
 	// =========================================================================
 
-	private void ensureLoggedInAndStartChallenge() {
-		// Jika tombol Submit sudah visible (misal sesi sudah aktif), langsung lanjut
-		if (findVisibleButtonByText("Submit") != null) {
+	private void performAutoSignupIfNeeded() {
+		WebElement signUpOrLogin = findVisibleButtonByText("SIGN UP OR LOGIN");
+		if (signUpOrLogin == null) {
 			return;
 		}
 
-		// Jika belum login dan kredensial tersedia, lakukan login otomatis dulu sebelum Start
-		if (findVisibleButtonByText("SIGN UP OR LOGIN") != null
-				&& !LOGIN_EMAIL.isEmpty() && !LOGIN_PASSWORD.isEmpty()) {
-			performAutoLogin();
+		long ts = System.currentTimeMillis();
+		String gmailUser = loadGmailUserFromEnv();
+		String email = !gmailUser.isEmpty()
+				? gmailUser.replaceAll("(?i)@gmail\\.com$", "") + "+" + ts + "@gmail.com"
+				: "nabil.auto." + ts + "@gmail.com";
+		String password = "AutoRun#" + ts;
+
+		System.out.println("[Challenge01-Java] Auto-Signup dengan akun sementara: " + email);
+		signUpOrLogin.click();
+
+		wait.until(d -> findVisibleButtonByText("SIGN UP") != null);
+
+		// Isi 4 field modal Sign Up sekaligus
+		js.executeScript(
+			"const [fn, ln, em, pw] = arguments;" +
+			"const isVisible = (el) => {" +
+			"  if (!el || el.offsetParent === null) return false;" +
+			"  const s = window.getComputedStyle(el);" +
+			"  const r = el.getBoundingClientRect();" +
+			"  return s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0 && r.height > 0;" +
+			"};" +
+			"const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;" +
+			"const fill = (el, val) => {" +
+			"  el.focus(); setter.call(el, val);" +
+			"  el.dispatchEvent(new Event('input', { bubbles: true }));" +
+			"  el.dispatchEvent(new Event('change', { bubbles: true }));" +
+			"  el.dispatchEvent(new Event('blur', { bubbles: true }));" +
+			"};" +
+			"const inputs = Array.from(document.querySelectorAll('input')).filter(isVisible);" +
+			"fill(inputs.find(i => i.placeholder === 'First Name'), fn);" +
+			"fill(inputs.find(i => i.placeholder === 'Last Name'), ln);" +
+			"fill(inputs.find(i => i.type === 'email'), em);" +
+			"fill(inputs.find(i => i.type === 'password'), pw);",
+			"Muhammad Nabil", "Al Qadri", email, password
+		);
+
+		WebElement signUpBtn = findVisibleButtonByText("SIGN UP");
+		Assert.assertNotNull(signUpBtn, "Tombol SIGN UP tidak ditemukan.");
+		signUpBtn.click();
+
+		// Tunggu hingga sesi aktif (modal Sign Up tertutup & tombol SIGN UP OR LOGIN menghilang)
+		wait.until(d -> findVisibleButtonByText("SIGN UP") == null
+				&& findVisibleButtonByText("SIGN UP OR LOGIN") == null);
+		System.out.println("[Challenge01-Java] Auto-Signup berhasil! Sesi aktif, siap klik Start.");
+	}
+
+	private static String loadGmailUserFromEnv() {
+		String fromEnv = System.getenv("GMAIL_USER");
+		if (fromEnv != null && !fromEnv.trim().isEmpty()) {
+			return fromEnv.trim();
 		}
-
-		// Klik Start
-		WebElement startBtn = wait.until(d -> findVisibleButtonByText("Start"));
-		startBtn.click();
-
-		// Tunggu apakah langsung masuk challenge (tombol Submit muncul) atau muncul modal Sign up / Login
-		WebDriverWait shortWait = new WebDriverWait(driver, Duration.ofSeconds(4));
+		Path envFile = Paths.get(ENV_PATH);
+		if (!Files.exists(envFile)) {
+			return "";
+		}
 		try {
-			shortWait.until(d -> findVisibleButtonByText("Submit") != null
-					|| findVisibleButtonByText("OR LOGIN") != null
-					|| findVisibleButtonByText("LOG IN") != null);
+			List<String> lines = Files.readAllLines(envFile, StandardCharsets.UTF_8);
+			for (String raw : lines) {
+				String line = raw.trim();
+				if (line.isEmpty() || line.startsWith("#")) {
+					continue;
+				}
+				int eq = line.indexOf('=');
+				if (eq <= 0) {
+					continue;
+				}
+				String key = line.substring(0, eq).trim();
+				String val = line.substring(eq + 1).trim().replaceAll("^[\"']|[\"']$", "");
+				if ("GMAIL_USER".equals(key) && !val.isEmpty()) {
+					return val;
+				}
+			}
 		} catch (Exception ignored) {
 		}
-
-		// Jika modal Sign Up / Login muncul karena belum login
-		if (findVisibleButtonByText("Submit") == null
-				&& (findVisibleButtonByText("OR LOGIN") != null || findVisibleButtonByText("LOG IN") != null)) {
-			if (!LOGIN_EMAIL.isEmpty() && !LOGIN_PASSWORD.isEmpty()) {
-				submitLoginModal();
-			} else {
-				System.out.println("======================================================================");
-				System.out.println("[Challenge01] Website membutuhkan Login/Sign Up sebelum timer Start berjalan.");
-				System.out.println("[Challenge01] Silakan login di jendela Chrome yang terbuka (batas tunggu 3 menit).");
-				System.out.println("[Challenge01] Atau set env var CH01_EMAIL & CH01_PASSWORD untuk login otomatis.");
-				System.out.println("======================================================================");
-
-				// Tunggu user selesai login (tombol SIGN UP OR LOGIN hilang atau Submit sudah muncul)
-				WebDriverWait manualLoginWait = new WebDriverWait(driver, Duration.ofMinutes(3));
-				manualLoginWait.until(d ->
-						findVisibleButtonByText("Submit") != null
-						|| (findVisibleButtonByText("SIGN UP OR LOGIN") == null
-							&& findVisibleButtonByText("OR LOGIN") == null
-							&& findVisibleButtonByText("LOG IN") == null
-							&& findVisibleButtonByText("SIGN UP") == null));
-			}
-
-			// Setelah login selesai, klik Start jika tombol Submit belum aktif
-			if (findVisibleButtonByText("Submit") == null) {
-				WebElement startAfterLogin = wait.until(d -> findVisibleButtonByText("Start"));
-				startAfterLogin.click();
-			}
-		}
-
-		// Pastikan tombol Submit pertama sudah visible sebelum @Test dimulai
-		wait.until(d -> findVisibleButtonByText("Submit") != null);
-		System.out.println("[Challenge01] Challenge dimulai! Timer aktif, memproses 50 baris data...");
-	}
-
-	private void performAutoLogin() {
-		WebElement signUpOrLogin = findVisibleButtonByText("SIGN UP OR LOGIN");
-		if (signUpOrLogin != null) {
-			signUpOrLogin.click();
-			wait.until(d -> findVisibleButtonByText("OR LOGIN") != null || findVisibleButtonByText("LOG IN") != null);
-			submitLoginModal();
-		}
-	}
-
-	private void submitLoginModal() {
-		WebElement orLogin = findVisibleButtonByText("OR LOGIN");
-		if (orLogin != null) {
-			orLogin.click();
-		}
-		WebElement loginBtn = wait.until(d -> findVisibleButtonByText("LOG IN"));
-
-		WebElement emailInput = wait.until(d -> findVisibleInputByType("email"));
-		WebElement passInput = wait.until(d -> findVisibleInputByType("password"));
-		emailInput.clear();
-		emailInput.sendKeys(LOGIN_EMAIL);
-		passInput.clear();
-		passInput.sendKeys(LOGIN_PASSWORD);
-		loginBtn.click();
-
-		// Tunggu hingga modal login tertutup dan tombol SIGN UP OR LOGIN hilang
-		wait.until(d -> findVisibleButtonByText("SIGN UP OR LOGIN") == null
-				&& findVisibleButtonByText("LOG IN") == null);
+		return "";
 	}
 
 	// =========================================================================
-	// Helper: Simulasi Pop-up reCAPTCHA & Sinkronisasi Round
+	// Helper: Sinkronisasi Round & Deteksi Skor Akhir
 	// =========================================================================
 
-	/**
-	 * Mengecek keberadaan pop-up simulasi reCAPTCHA khas theautomationchallenge.com
-	 * (Popup Bubble berisi gambar ReCaptcha.PNG dan tombol "presentation").
-	 * Jika muncul, otomatis mengklik tombol verifikasi dan menunggu animasi pop-up selesai tertutup.
-	 */
-	private boolean handleRecaptchaPopupIfPresent() {
-		WebElement recaptchaBtn = (WebElement) js.executeScript(
+	private void waitForRoundAdvance(int submittedRowNumber) {
+		final int nextRound = submittedRowNumber + 1;
+		final int totalRows = cachedRows != null ? cachedRows.length : 50;
+		WebDriverWait roundWait = new WebDriverWait(driver, Duration.ofSeconds(15), Duration.ofMillis(5));
+		roundWait.until(d -> Boolean.TRUE.equals(js.executeScript(
+			"const submitted = arguments[0], nextRound = arguments[1], total = arguments[2];" +
 			"const isVisible = (el) => {" +
 			"  if (!el) return false;" +
 			"  const s = window.getComputedStyle(el);" +
@@ -359,102 +341,46 @@ public class Challenge01 {
 			"  const r = el.getBoundingClientRect();" +
 			"  return r.width > 0 && r.height > 0;" +
 			"};" +
-			"// 1. Cek tombol simulasi 'presentation' yang sedang terlihat\n" +
 			"const pres = Array.from(document.querySelectorAll('button')).find(" +
 			"  b => isVisible(b) && (b.textContent || '').trim().toLowerCase() === 'presentation'" +
 			");" +
-			"if (pres) return pres;" +
-			"// 2. Fallback: cek tombol di dalam .Popup yang berisi teks reCAPTCHA\n" +
-			"const popups = Array.from(document.querySelectorAll('.Popup')).filter(isVisible);" +
-			"for (const p of popups) {" +
-			"  const txt = (p.innerText || '').toLowerCase();" +
-			"  const hasImg = !!p.querySelector('img[src*=\"ReCaptcha\"], img[src*=\"recaptcha\"]');" +
-			"  if (txt.includes('recaptcha') || txt.includes('not a robot') || hasImg) {" +
-			"    const btn = Array.from(p.querySelectorAll('button')).find(isVisible);" +
-			"    if (btn) return btn;" +
-			"  }" +
+			"if (pres) pres.click();" +
+			"const buttons = Array.from(document.querySelectorAll('button')).filter(isVisible);" +
+			"if (submitted < total) {" +
+			"  const expectedNext = 'round ' + nextRound + ' of ' + total;" +
+			"  if (buttons.some(b => (b.innerText || '').trim().toLowerCase() === expectedNext)) return true;" +
+			"  const visibleInps = Array.from(document.querySelectorAll('input')).filter(i => isVisible(i) && !i.closest('.Popup') && i.type !== 'password' && i.type !== 'email');" +
+			"  return visibleInps.length >= 7 && visibleInps.every(i => i.value === '');" +
 			"}" +
-			"return null;"
-		);
-
-		if (recaptchaBtn != null) {
-			System.out.println("[Challenge01] Simulasi pop-up reCAPTCHA terdeteksi -> klik otomatis...");
-			try {
-				recaptchaBtn.click();
-			} catch (Exception e) {
-				js.executeScript("arguments[0].click();", recaptchaBtn);
-			}
-
-			// Animasi Bubble Popup ReCaptcha berlangsung ~2.3 detik sebelum HideElement dieksekusi
-			WebDriverWait popupWait = new WebDriverWait(driver, Duration.ofSeconds(10), Duration.ofMillis(50));
-			popupWait.until(d -> Boolean.TRUE.equals(js.executeScript(
-				"const isVisible = (el) => {" +
-				"  if (!el) return false;" +
-				"  const s = window.getComputedStyle(el);" +
-				"  if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) return false;" +
-				"  const r = el.getBoundingClientRect();" +
-				"  return r.width > 0 && r.height > 0;" +
-				"};" +
-				"const popups = Array.from(document.querySelectorAll('.Popup')).filter(p => {" +
-				"  if (!isVisible(p)) return false;" +
-				"  const txt = (p.innerText || '').toLowerCase();" +
-				"  const hasImg = !!p.querySelector('img[src*=\"ReCaptcha\"], img[src*=\"recaptcha\"]');" +
-				"  return txt.includes('recaptcha') || txt.includes('not a robot') || hasImg;" +
-				"});" +
-				"return popups.length === 0;"
-			)));
-			System.out.println("[Challenge01] Pop-up simulasi reCAPTCHA berhasil ditutup.");
-			return true;
-		}
-		return false;
+			"const hasSubmit = buttons.some(b => (b.innerText || '').trim().toLowerCase() === 'submit');" +
+			"if (!hasSubmit) return true;" +
+			"const bodyTxt = (document.body.innerText || '').toLowerCase();" +
+			"return bodyTxt.includes('your success rate is');",
+			submittedRowNumber, nextRound, totalRows
+		)));
 	}
 
-	private void waitForRoundAdvance(int submittedRowNumber) {
-		final int nextRound = submittedRowNumber + 1;
-		WebDriverWait roundWait = new WebDriverWait(driver, Duration.ofSeconds(15), Duration.ofMillis(25));
-		roundWait.until(d -> {
-			handleRecaptchaPopupIfPresent();
-
-			Boolean advanced = (Boolean) js.executeScript(
-				"const submitted = arguments[0];" +
-				"const nextRound = arguments[1];" +
-				"const isVisible = (el) => {" +
-				"  if (!el) return false;" +
-				"  const s = window.getComputedStyle(el);" +
-				"  if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) return false;" +
-				"  const r = el.getBoundingClientRect();" +
-				"  return r.width > 0 && r.height > 0;" +
-				"};" +
-				"const buttons = Array.from(document.querySelectorAll('button')).filter(isVisible);" +
-				"// Setelah submit baris ke-N (1..49), tombol progress berubah dari 'Round N of 50' -> 'Round (N+1) of 50'\n" +
-				"if (submitted < 50) {" +
-				"  const expectedNext = 'round ' + nextRound + ' of 50';" +
-				"  if (buttons.some(b => (b.innerText || '').trim().toLowerCase() === expectedNext)) return true;" +
-				"  const legacyRound = 'round ' + submitted;" +
-				"  if (buttons.some(b => (b.innerText || '').trim().toLowerCase() === legacyRound)) return true;" +
-				"  return false;" +
-				"}" +
-				"// Setelah submit baris ke-50, cek apakah tombol Submit hilang atau layar hasil (Congrats/Success Rate) muncul\n" +
-				"const hasSubmit = buttons.some(b => (b.innerText || '').trim().toLowerCase() === 'submit');" +
-				"if (!hasSubmit) return true;" +
-				"const bodyTxt = (document.body.innerText || '').toLowerCase();" +
-				"if (bodyTxt.includes('success rate') || bodyTxt.includes('congrat') || bodyTxt.includes('certificate') || bodyTxt.includes('try again')) return true;" +
-				"return false;",
-				submittedRowNumber,
-				nextRound
-			);
-			return Boolean.TRUE.equals(advanced);
-		});
-
-		// Cek sekali lagi bila pop-up reCAPTCHA baru saja muncul tepat setelah Round bertambah
-		handleRecaptchaPopupIfPresent();
+	private String waitAndReadCompletionSummary() {
+		try {
+			WebDriverWait endWait = new WebDriverWait(driver, Duration.ofSeconds(10), Duration.ofMillis(30));
+			return endWait.until(d -> {
+				String line = (String) js.executeScript(
+					"const txt = document.body.innerText || '';" +
+					"const m = txt.match(/Your success rate is[^\\n]+/i);" +
+					"return m ? m[0].trim() : null;"
+				);
+				return line;
+			});
+		} catch (Exception e) {
+			return "";
+		}
 	}
 
 	private WebElement findVisibleButtonByText(String exactText) {
 		return (WebElement) js.executeScript(
 			"const target = arguments[0].toLowerCase();" +
 			"const isVisible = (el) => {" +
-			"  if (!el) return false;" +
+			"  if (!el || el.offsetParent === null) return false;" +
 			"  const s = window.getComputedStyle(el);" +
 			"  if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) return false;" +
 			"  const r = el.getBoundingClientRect();" +
@@ -467,26 +393,26 @@ public class Challenge01 {
 		);
 	}
 
-	private WebElement findVisibleInputByType(String inputType) {
-		return (WebElement) js.executeScript(
-			"const t = arguments[0].toLowerCase();" +
-			"const isVisible = (el) => {" +
-			"  if (!el) return false;" +
-			"  const s = window.getComputedStyle(el);" +
-			"  if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) === 0) return false;" +
-			"  const r = el.getBoundingClientRect();" +
-			"  return r.width > 0 && r.height > 0;" +
-			"};" +
-			"return Array.from(document.querySelectorAll('input')).find(" +
-			"  i => isVisible(i) && (i.type || '').toLowerCase() === t" +
-			") || null;",
-			inputType
-		);
-	}
-
 	// =========================================================================
 	// Pure-Java XLSX Reader (Zero external dependency, format string 100% utuh)
 	// =========================================================================
+
+	private Object[][] loadExcelData() throws Exception {
+		List<Map<String, String>> rows = readXlsxAsMaps(EXCEL_PATH);
+		Assert.assertFalse(rows.isEmpty(), "Data Excel kosong: " + EXCEL_PATH);
+		Object[][] data = new Object[rows.size()][7];
+		for (int i = 0; i < rows.size(); i++) {
+			Map<String, String> r = rows.get(i);
+			data[i][0] = getVal(r, "company_name");
+			data[i][1] = getVal(r, "company_address");
+			data[i][2] = getVal(r, "employer_identification_number");
+			data[i][3] = getVal(r, "sector");
+			data[i][4] = getVal(r, "automation_tool");
+			data[i][5] = getVal(r, "annual_automation_saving");
+			data[i][6] = getVal(r, "date_of_first_project");
+		}
+		return data;
+	}
 
 	private static String getVal(Map<String, String> row, String header) {
 		String v = row.get(header);
@@ -507,7 +433,6 @@ public class Challenge01 {
 		DocumentBuilder db = dbf.newDocumentBuilder();
 
 		try (ZipFile zip = new ZipFile(file)) {
-			// 1. Baca xl/sharedStrings.xml
 			ZipEntry ssEntry = zip.getEntry("xl/sharedStrings.xml");
 			if (ssEntry != null) {
 				try (InputStream is = zip.getInputStream(ssEntry)) {
@@ -525,7 +450,6 @@ public class Challenge01 {
 				}
 			}
 
-			// 2. Baca xl/worksheets/sheet1.xml
 			ZipEntry sheetEntry = zip.getEntry("xl/worksheets/sheet1.xml");
 			if (sheetEntry == null) {
 				throw new IllegalStateException("Worksheet sheet1.xml tidak ditemukan di " + filePath);
