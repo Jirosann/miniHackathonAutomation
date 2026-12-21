@@ -1,0 +1,17 @@
+{
+  "name": "mini-hackathon-playwright",
+  "version": "1.0.0",
+  "description": "Automation Mini Hackathon - Challenge 01 & Challenge 02 (Playwright JS)",
+  "private": true,
+  "scripts": {
+    "test": "playwright test",
+    "test:ch1": "playwright test challenge01.spec.js",
+    "test:ch2": "playwright test challenge02.spec.js"
+  },
+  "dependencies": {
+    "@playwright/test": "^1.52.0",
+    "sharp": "^0.34.2",
+    "tesseract.js": "^6.0.1",
+    "xlsx": "^0.18.5"
+  }
+}
